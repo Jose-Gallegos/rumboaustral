@@ -60,6 +60,27 @@ interface AreaDao {
     @Query("UPDATE areas SET visible = NOT visible, updatedAt = :updatedAt WHERE id = :id")
     suspend fun toggleVisible(id: Long, updatedAt: Long)
 
+    /**
+     * Fija (no invierte) `visible` de una sola área — a diferencia de [toggleVisible], útil cuando
+     * el estado final ya se conoce de antemano (p. ej. "ver en el mapa" desde la lista, que debe
+     * dejarla visible sin importar si ya lo estaba).
+     */
+    @Query("UPDATE areas SET visible = :visible, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setVisible(id: Long, visible: Boolean, updatedAt: Long)
+
+    /**
+     * Fija `visible` para todas las áreas de una colección a la vez (ver
+     * docs/areas-georreferenciadas-diseno.md §9: "visibilidad individual/por colección"). El
+     * `WHERE` compara `zoneLabelId` con una igualdad a prueba de `NULL`: en SQLite
+     * `columna = NULL` nunca es verdadero, así que comparar con `=` directamente dejaría afuera a
+     * "Sin colección" (`zoneLabelId IS NULL`); la primera condición cubre ese caso.
+     */
+    @Query(
+        "UPDATE areas SET visible = :visible, updatedAt = :updatedAt " +
+            "WHERE (:zoneLabelId IS NULL AND zoneLabelId IS NULL) OR zoneLabelId = :zoneLabelId"
+    )
+    suspend fun setVisibleForZone(zoneLabelId: Long?, visible: Boolean, updatedAt: Long)
+
     @Query("DELETE FROM area_vertices WHERE areaId = :areaId")
     suspend fun deleteVertices(areaId: Long)
 

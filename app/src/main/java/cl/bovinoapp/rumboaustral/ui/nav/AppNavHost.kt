@@ -166,7 +166,16 @@ fun AppNavHost(container: AppContainer) {
                 DownloadsScreen(container = container)
             }
             composable(ROUTE_AREAS) {
-                AreasListScreen(container = container)
+                AreasListScreen(
+                    container = container,
+                    onShowAreaOnMap = {
+                        navController.navigate(ROUTE_MAP) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                )
             }
             composable(ROUTE_TRACKS) {
                 TracksListScreen(

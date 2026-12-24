@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cl.bovinoapp.rumboaustral.AppContainer
+import cl.bovinoapp.rumboaustral.map.AreaFitTarget
 import cl.bovinoapp.rumboaustral.map.CameraSnapshot
 import cl.bovinoapp.rumboaustral.map.LatLon
 import androidx.compose.material.icons.filled.FilterList
@@ -526,7 +527,11 @@ fun MapScreen(
     // docs/areas-georreferenciadas-diseno.md §9.4/§9.5. Dibujo y lógica de arrastre en PolygonLayer.kt.
     val areaPolygonManagerRef = remember { mutableStateOf<PolygonAnnotationManager?>(null) }
     val areaScope = rememberCoroutineScope()
-    val areas by remember(container.areasRepository) { container.areasRepository.observeAll() }.collectAsState(initial = emptyList())
+    // `initial = null` (no `emptyList()`) distingue "Room todavía no emitió nada" de "ya emitió
+    // y no hay áreas": el encuadre pedido desde la lista (más abajo) necesita esa distinción para
+    // no descartar la solicitud por una carrera contra la primera carga (ver `areasOrNull`).
+    val areasOrNull by remember(container.areasRepository) { container.areasRepository.observeAll() }.collectAsState(initial = null)
+    val areas = areasOrNull ?: emptyList()
     val selectedAreaId = remember { mutableStateOf<Long?>(null) }
     val selectedArea = remember(areas, selectedAreaId.value) { areas.firstOrNull { it.id == selectedAreaId.value } }
     val selectedAreaHectares = remember { mutableStateOf<Double?>(null) }
@@ -643,6 +648,35 @@ fun MapScreen(
             mapboxMap.flyTo(camera, mapAnimationOptions { duration(800) })
         }
         store.consumeTrackFit(id)
+    }
+
+    // Al pedir "ver en el mapa" desde la lista de áreas, la cámara encuadra esa área o, si se
+    // pidió para toda una colección, el conjunto de las áreas de esa colección (ver §9 del diseño:
+    // "encuadre de cámara"). La lista ya deja el/los área(s) visible(s) antes de pedir esto (ver
+    // AreasViewModel.ensureVisible/ensureGroupVisible), así que acá solo hace falta encuadrar.
+    val areaToFit by store.areaToFit.collectAsState()
+    LaunchedEffect(areaToFit, map, areasOrNull) {
+        val target = areaToFit ?: return@LaunchedEffect
+        val mapboxMap = map ?: return@LaunchedEffect
+        // Todavía no llegó la primera emisión de Room: esperar a la próxima recomposición en vez
+        // de consumir la solicitud ahora mismo, o un mapa recién abierto perdería un encuadre
+        // pedido antes de que `observeAll()` emitiera algo (ver corrección de revisión de código).
+        val loadedAreas = areasOrNull ?: return@LaunchedEffect
+        val targetAreas = when (target) {
+            is AreaFitTarget.Single -> loadedAreas.filter { it.id == target.areaId }
+            is AreaFitTarget.Collection -> loadedAreas.filter { it.zoneLabelId == target.zoneLabelId }
+        }
+        val points = targetAreas.flatMap { area ->
+            container.areasRepository.getVertices(area.id).map { GeoPoint.fromLngLat(it.longitude, it.latitude) }
+        }
+        if (points.isNotEmpty()) {
+            val camera = mapboxMap.cameraForCoordinates(
+                points, CameraOptions.Builder().build(), EdgeInsets(150.0, 100.0, 250.0, 100.0), 17.0, null
+            )
+            store.autoCenterPending = false
+            mapboxMap.flyTo(camera, mapAnimationOptions { duration(800) })
+        }
+        store.consumeAreaFit(target)
     }
 
     // Sin camara guardada y sin GPS aun: usar la ultima ubicacion conocida del sistema

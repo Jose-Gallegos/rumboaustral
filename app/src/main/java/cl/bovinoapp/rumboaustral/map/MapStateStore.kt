@@ -12,6 +12,17 @@ data class LatLon(val latitude: Double, val longitude: Double)
 data class MeasureOrigin(val name: String, val latitude: Double, val longitude: Double)
 
 /**
+ * Qué encuadrar en el mapa al pedir "ver en el mapa" desde la lista de áreas (ver
+ * docs/areas-georreferenciadas-diseno.md §9: "encuadre de cámara"). [Collection.zoneLabelId]
+ * puede ser `null` (la colección "Sin colección"), por eso no alcanza con un `Long?` suelto para
+ * distinguir "un área" de "una colección entera".
+ */
+sealed class AreaFitTarget {
+    data class Single(val areaId: Long) : AreaFitTarget()
+    data class Collection(val zoneLabelId: Long?) : AreaFitTarget()
+}
+
+/**
  * Estado del mapa que debe sobrevivir a la pantalla:
  * - [camera]: posicion y zoom al salir de la pestana (solo en memoria, para restaurarlos al volver).
  * - [autoCenterPending]: si aun falta el centrado automatico sobre el GPS (solo en memoria).
@@ -70,6 +81,23 @@ class MapStateStore(context: Context) {
 
     fun consumeTrackFit(id: Long) {
         if (trackToFit.value == id) trackToFit.value = null
+    }
+
+    /** Área o colección de áreas que el mapa debe encuadrar al mostrarse (se consume con [consumeAreaFit]). */
+    val areaToFit = MutableStateFlow<AreaFitTarget?>(null)
+
+    /** Pide encuadrar un área puntual (la lista también debe dejarla visible, ver `AreasViewModel.ensureVisible`). */
+    fun fitArea(id: Long) {
+        areaToFit.value = AreaFitTarget.Single(id)
+    }
+
+    /** Pide encuadrar todas las áreas de una colección (`null` = "Sin colección"). */
+    fun fitAreaCollection(zoneLabelId: Long?) {
+        areaToFit.value = AreaFitTarget.Collection(zoneLabelId)
+    }
+
+    fun consumeAreaFit(target: AreaFitTarget) {
+        if (areaToFit.value == target) areaToFit.value = null
     }
 
     /** Si el mapa agrupa los marcadores cercanos en círculos con su cantidad. Elección del usuario, persistida; por defecto no. */

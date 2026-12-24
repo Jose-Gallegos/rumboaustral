@@ -565,4 +565,30 @@ tests), que no toca nada más del proyecto.
     tratado como nombres distintos y ambas filas (que comparten los mismos candidatos) habrían
     quedado preseleccionadas para fusionar. Se corrigió normalizando con el mismo criterio
     (`trim().lowercase()`) antes de registrar qué nombre ya tiene su default.
-- [ ] 9. Pulido: visibilidad individual/por colección, encuadre de cámara.
+- [x] 9. **Pulido: visibilidad individual/por colección, encuadre de cámara** — la visibilidad
+  individual (`Area.visible`, `AreaDao.toggleVisible`) ya existía de punta a punta; se agregó lo
+  que faltaba:
+  - `AreaDao.setVisible`/`setVisibleForZone` (fijan el valor en vez de invertirlo, como exige
+    "mostrar/ocultar toda la colección" partiendo de un estado mixto) y los métodos equivalentes
+    en `AreasRepository`.
+  - `AreasViewModel.setGroupVisible` (alterna toda la colección; con visibilidad mixta, el
+    resultado es "toda visible", nunca "toda oculta"), `ensureVisible`/`ensureGroupVisible` (dejan
+    visible sin tocar `updatedAt` si ya lo estaban, usados por "ver en el mapa").
+  - Encabezado de cada colección en `AreasListScreen` (botón de visibilidad + botón "ver en el
+    mapa" nuevo, `Icons.Filled.ZoomInMap`), y el mismo botón "ver en el mapa" por área individual.
+  - `MapStateStore.AreaFitTarget` (`Single`/`Collection`, porque la colección "Sin colección" ya
+    usa `zoneLabelId = null` para identificarse, así que un `Long?` suelto no alcanza para
+    distinguir "un área" de "una colección") + `fitArea`/`fitAreaCollection`/`consumeAreaFit`,
+    mismo patrón que `trackToFit`/`showTrack` ya usan los recorridos.
+  - `MapScreen`: nuevo `LaunchedEffect(areaToFit, map, areasOrNull)` que junta los vértices del
+    área o de todas las áreas de la colección pedida y encuadra con `cameraForCoordinates`/`flyTo`
+    (mismos parámetros que ya usa el encuadre de un recorrido).
+  - **Corrección de revisión de código:** la primera versión coleccionaba `observeAll()` con
+    `collectAsState(initial = emptyList())`, indistinguible de "ya cargó y no hay áreas". Si el
+    mapa estaba disponible antes de la primera emisión real de Room, el efecto no encontraba
+    ningún área, encuadraba nada y consumía igual la solicitud (`consumeAreaFit`) — perdiendo el
+    encuadre pedido justo al abrir el mapa. Se cambió a `collectAsState(initial = null)`
+    (`areasOrNull`): el efecto espera a la primera emisión real antes de resolver el destino y
+    recién ahí consume la solicitud.
+  - `AreasListScreen`/`AppNavHost`: nuevo parámetro `onShowAreaOnMap`, cableado igual que
+    `onShowTrackOnMap` ya cablea `TracksListScreen`.

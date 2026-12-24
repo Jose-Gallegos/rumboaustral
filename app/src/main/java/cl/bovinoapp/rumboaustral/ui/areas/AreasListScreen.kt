@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.ZoomInMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
@@ -65,10 +66,16 @@ import cl.bovinoapp.rumboaustral.ui.labels.ColorDot
  * y zonas de exclusión agrupados por colección (Zona/estancia), con su superficie útil, y permite
  * editar nombre, descripción, tipo, colección y estilo, o eliminar cada una. La creación y la
  * edición de la geometría siguen ocurriendo en el mapa (§9.5); acá solo se gestionan sus datos.
+ *
+ * Punto 9 del plan ("Pulido: visibilidad individual/por colección, encuadre de cámara"): el
+ * encabezado de cada colección suma un interruptor que oculta o muestra todas sus áreas de una
+ * vez, y tanto cada área como cada colección tienen un botón "ver en el mapa" que la deja visible
+ * y le pide a [MapScreen][cl.bovinoapp.rumboaustral.ui.map.MapScreen] encuadrar la cámara sobre
+ * ella (mismo patrón que "ver en el mapa" ya usa para un recorrido, ver `MapStateStore.showTrack`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AreasListScreen(container: AppContainer) {
+fun AreasListScreen(container: AppContainer, onShowAreaOnMap: () -> Unit) {
     val viewModel: AreasViewModel = viewModel(factory = areasViewModelFactory(container))
     val items by viewModel.items.collectAsState()
     val zoneLabels by viewModel.zoneLabels.collectAsState()
@@ -188,13 +195,33 @@ fun AreasListScreen(container: AppContainer) {
                 item(key = "header-${group.zoneLabelId}") {
                     // El color de la Zona distingue dos colecciones homónimas (mismo nombre,
                     // distinto id) también acá, no solo al agrupar.
+                    val allVisible = group.items.all { it.area.visible }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
                     ) {
                         group.color?.let { ColorDot(it, 14) }
-                        Text(group.title, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            group.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        // Si la colección queda con visibilidad mixta, alternar la deja toda
+                        // visible (no toda oculta) — ver AreasViewModel.setGroupVisible.
+                        IconButton(onClick = { viewModel.setGroupVisible(group.zoneLabelId, allVisible) }) {
+                            Icon(
+                                if (allVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                contentDescription = if (allVisible) "Ocultar colección del mapa" else "Mostrar colección en el mapa"
+                            )
+                        }
+                        IconButton(onClick = {
+                            viewModel.ensureGroupVisible(group.zoneLabelId, group.items)
+                            container.mapStateStore.fitAreaCollection(group.zoneLabelId)
+                            onShowAreaOnMap()
+                        }) {
+                            Icon(Icons.Filled.ZoomInMap, contentDescription = "Ver colección en el mapa")
+                        }
                     }
                 }
                 items(group.items, key = { it.area.id }) { item ->
@@ -218,6 +245,13 @@ fun AreasListScreen(container: AppContainer) {
                                 Text(area.description, style = MaterialTheme.typography.bodySmall)
                             }
                             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                IconButton(onClick = {
+                                    viewModel.ensureVisible(area)
+                                    container.mapStateStore.fitArea(area.id)
+                                    onShowAreaOnMap()
+                                }) {
+                                    Icon(Icons.Filled.ZoomInMap, contentDescription = "Ver en el mapa")
+                                }
                                 IconButton(onClick = { viewModel.toggleVisible(area) }) {
                                     Icon(
                                         if (area.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,

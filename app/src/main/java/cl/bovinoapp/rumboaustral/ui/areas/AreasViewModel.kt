@@ -93,6 +93,32 @@ class AreasViewModel(
         viewModelScope.launch { areasRepository.toggleVisible(area.id) }
     }
 
+    /** Deja [area] visible sin importar si ya lo estaba (ver docs/areas-georreferenciadas-diseno.md §9: "ver en el mapa"). */
+    fun ensureVisible(area: Area) {
+        if (area.visible) return
+        viewModelScope.launch { areasRepository.setVisible(area.id, true) }
+    }
+
+    /**
+     * Deja visibles todas las áreas de una colección sin importar su estado actual; no hace nada
+     * si ya lo están todas, para no tocar `updatedAt` sin necesidad (ver "ver en el mapa" de una
+     * colección entera, §9 del diseño).
+     */
+    fun ensureGroupVisible(zoneLabelId: Long?, items: List<AreaListItem>) {
+        if (items.all { it.area.visible }) return
+        viewModelScope.launch { areasRepository.setVisibleForZone(zoneLabelId, true) }
+    }
+
+    /**
+     * Alterna la visibilidad de toda una colección a la vez (§9 del diseño: "visibilidad... por
+     * colección"). [allVisible] es el estado actual (todas visibles) calculado por quien llama
+     * sobre la lista ya agrupada: el nuevo valor es siempre el opuesto, así una colección con
+     * visibilidad mixta queda enteramente visible en vez de enteramente oculta.
+     */
+    fun setGroupVisible(zoneLabelId: Long?, allVisible: Boolean) {
+        viewModelScope.launch { areasRepository.setVisibleForZone(zoneLabelId, !allVisible) }
+    }
+
     fun delete(area: Area) {
         viewModelScope.launch { areasRepository.delete(area.id) }
     }

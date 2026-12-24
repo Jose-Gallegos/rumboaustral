@@ -50,5 +50,12 @@ class AreasRepository(private val dao: AreaDao) {
     /** Invierte `visible` directamente en la base (ver [AreaDao.toggleVisible]): no pisa ninguna otra edición concurrente. */
     suspend fun toggleVisible(areaId: Long) = dao.toggleVisible(areaId, System.currentTimeMillis())
 
+    /** Fija `visible` de una sola área a un valor conocido (ver [AreaDao.setVisible]). */
+    suspend fun setVisible(areaId: Long, visible: Boolean) = dao.setVisible(areaId, visible, System.currentTimeMillis())
+
+    /** Fija `visible` para toda una colección de una vez (ver [AreaDao.setVisibleForZone]). */
+    suspend fun setVisibleForZone(zoneLabelId: Long?, visible: Boolean) =
+        dao.setVisibleForZone(zoneLabelId, visible, System.currentTimeMillis())
+
     suspend fun delete(id: Long) = dao.deleteById(id)
 }
