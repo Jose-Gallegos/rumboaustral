@@ -4,6 +4,10 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import org.locationtech.jts.geom.Coordinate
+import org.locationtech.jts.geom.Geometry
+import org.locationtech.jts.geom.GeometryFactory
+import org.locationtech.jts.geom.Polygon
 
 private const val EARTH_RADIUS_METERS = 6_371_000.0
 
@@ -155,15 +159,33 @@ fun polygonAreaHectares(vertices: List<Pair<Double, Double>>): Double = polygonA
  * Pensado solo para comprobaciones topologicas (vertices duplicados, colinealidad,
  * autointerseccion), no para medir superficie ni distancia.
  */
-private fun toLocalMetersPlane(vertices: List<Pair<Double, Double>>): List<Pair<Double, Double>> {
-    val refLat = vertices[0].first
-    val refLon = vertices[0].second
+private fun toLocalMetersPlane(vertices: List<Pair<Double, Double>>): List<Pair<Double, Double>> =
+    toLocalMetersPlaneWithRef(vertices, vertices[0].first, vertices[0].second)
+
+/**
+ * Igual que [toLocalMetersPlane], pero con un origen ([refLat], [refLon]) elegido por quien llama
+ * en vez de tomar siempre el primer vertice de [vertices]. Hace falta para la interseccion de
+ * poligonos (ver [overlapAreaSqMeters]): el potrero y cada zona de exclusion deben proyectarse al
+ * mismo plano para que las coordenadas resultantes sean comparables entre si.
+ */
+private fun toLocalMetersPlaneWithRef(
+    vertices: List<Pair<Double, Double>>,
+    refLat: Double,
+    refLon: Double
+): List<Pair<Double, Double>> {
     val cosRefLat = cos(Math.toRadians(refLat))
     return vertices.map { (lat, lon) ->
         val x = Math.toRadians(shortestLongitudeDeltaDegrees(refLon, lon)) * EARTH_RADIUS_METERS * cosRefLat
         val y = Math.toRadians(lat - refLat) * EARTH_RADIUS_METERS
         x to y
     }
+}
+
+/** Inversa de [toLocalMetersPlaneWithRef]: vuelve de un punto del plano local (metros) a (lat, lon). */
+private fun localMetersToLatLon(x: Double, y: Double, refLat: Double, refLon: Double): Pair<Double, Double> {
+    val lat = refLat + Math.toDegrees(y / EARTH_RADIUS_METERS)
+    val lon = refLon + Math.toDegrees(x / (EARTH_RADIUS_METERS * cos(Math.toRadians(refLat))))
+    return lat to lon
 }
 
 /**
@@ -315,4 +337,138 @@ private fun hasSelfIntersectionLocal(local: List<Pair<Double, Double>>): Boolean
         }
     }
     return false
+}
+
+/**
+ * Umbral de superficie (m²) por debajo del cual una interseccion potrero/exclusion se considera
+ * una simple tangencia (bordes que solo se tocan) o imprecision de punto flotante en los bordes,
+ * no un solapamiento real a descontar — ver §5 del diseno.
+ */
+const val MIN_OVERLAP_AREA_SQ_METERS = 1.0
+
+private val JTS_GEOMETRY_FACTORY = GeometryFactory()
+
+/**
+ * Rectangulo envolvente de un anillo, usado como prefiltro barato antes de JTS (ver §9bis del
+ * diseno). La longitud se guarda como diferencia angular (grados) respecto a un [refLon] comun a
+ * ambos poligonos que se van a comparar, calculada con [shortestLongitudeDeltaDegrees]: así, un
+ * poligono cerca del antimeridiano (±180°) no termina con un rectangulo que cruza todo el globo
+ * (como pasaria con longitudes crudas sin envolver), y dos poligonos a cada lado del
+ * antimeridiano pero geograficamente cerca entre si no se descartan por error como "lejos".
+ *
+ * Limitacion conocida, sin impacto practico en Magallanes: si una exclusion cae justo en las
+ * antipodas de [refLon] (diferencia de longitud muy cercana a 180°), [shortestLongitudeDeltaDegrees]
+ * puede devolver +180° o -180° segun el lado exacto por el que redondee cada vertice del anillo,
+ * lo que ensancha artificialmente este rectangulo y podria dar un falso solapamiento en el
+ * prefiltro. Esa misma discontinuidad de longitud la usa tambien [toLocalMetersPlaneWithRef] para
+ * proyectar antes de invocar JTS, asi que no es solo un falso positivo del prefiltro: la
+ * interseccion de JTS podria heredar el mismo error para ese caso extremo, en vez de corregirlo.
+ * De nuevo, dos poligonos a literalmente medio mundo de distancia no son un escenario real para
+ * los potreros de una estancia, asi que no se justifica una proyeccion mas robusta solo para esto.
+ */
+private data class LatLonBounds(val minLat: Double, val maxLat: Double, val minDeltaLon: Double, val maxDeltaLon: Double)
+
+private fun boundsOf(ring: List<Pair<Double, Double>>, refLon: Double): LatLonBounds {
+    var minLat = Double.POSITIVE_INFINITY
+    var maxLat = Double.NEGATIVE_INFINITY
+    var minDeltaLon = Double.POSITIVE_INFINITY
+    var maxDeltaLon = Double.NEGATIVE_INFINITY
+    for ((lat, lon) in ring) {
+        val deltaLon = shortestLongitudeDeltaDegrees(refLon, lon)
+        if (lat < minLat) minLat = lat
+        if (lat > maxLat) maxLat = lat
+        if (deltaLon < minDeltaLon) minDeltaLon = deltaLon
+        if (deltaLon > maxDeltaLon) maxDeltaLon = deltaLon
+    }
+    return LatLonBounds(minLat, maxLat, minDeltaLon, maxDeltaLon)
+}
+
+private fun LatLonBounds.overlaps(other: LatLonBounds): Boolean =
+    minLat <= other.maxLat && maxLat >= other.minLat && minDeltaLon <= other.maxDeltaLon && maxDeltaLon >= other.minDeltaLon
+
+/**
+ * Convierte un anillo abierto (lat, lon) a un `Polygon` de JTS, proyectado al plano local
+ * centrado en ([refLat], [refLon]) — ver [toLocalMetersPlaneWithRef]. JTS exige el anillo
+ * cerrado (primer vertice repetido al final), a diferencia de la convencion de persistencia del
+ * §4 del diseno.
+ */
+private fun ringToJtsPolygon(ring: List<Pair<Double, Double>>, refLat: Double, refLon: Double): Polygon {
+    val local = toLocalMetersPlaneWithRef(ring, refLat, refLon)
+    val closed = local + local[0]
+    val coords = closed.map { (x, y) -> Coordinate(x, y) }.toTypedArray()
+    val shell = JTS_GEOMETRY_FACTORY.createLinearRing(coords)
+    return JTS_GEOMETRY_FACTORY.createPolygon(shell)
+}
+
+/**
+ * Superficie geodesica (m²) de un `Polygon` de JTS ya proyectado al plano local centrado en
+ * ([refLat], [refLon]), restando sus anillos interiores (huecos) si los tiene. Reproyecta cada
+ * anillo a (lat, lon) y mide con [polygonAreaSqMeters] (formula geodesica propia), nunca con el
+ * area plana de JTS — ver §5 y §6 del diseno. Estos huecos son resultado intermedio de la
+ * interseccion/union (viven solo en memoria durante el calculo): no implican que el modelo
+ * persistente de `Area` soporte anillos interiores.
+ */
+private fun jtsPolygonAreaSqMeters(polygon: Polygon, refLat: Double, refLon: Double): Double {
+    fun ringAreaSqMeters(coords: Array<Coordinate>): Double {
+        // JTS cierra el anillo repitiendo el primer vertice al final; polygonAreaSqMeters espera
+        // el anillo abierto (convencion del §4), asi que se descarta el ultimo antes de medir.
+        val openRing = coords.dropLast(1).map { localMetersToLatLon(it.x, it.y, refLat, refLon) }
+        if (openRing.size < 3) return 0.0
+        return polygonAreaSqMeters(openRing)
+    }
+    var area = ringAreaSqMeters(polygon.exteriorRing.coordinates)
+    for (i in 0 until polygon.numInteriorRing) {
+        area -= ringAreaSqMeters(polygon.getInteriorRingN(i).coordinates)
+    }
+    return area
+}
+
+/** Igual que [jtsPolygonAreaSqMeters], pero para cualquier `Geometry` de JTS (un `Polygon` o, tras una union/interseccion, un `MultiPolygon`). */
+private fun jtsGeometryAreaSqMeters(geometry: Geometry, refLat: Double, refLon: Double): Double {
+    var area = 0.0
+    for (i in 0 until geometry.numGeometries) {
+        val part = geometry.getGeometryN(i)
+        if (part is Polygon) {
+            area += jtsPolygonAreaSqMeters(part, refLat, refLon)
+        }
+    }
+    return area
+}
+
+/**
+ * Superficie geodesica (m²) de solapamiento entre un potrero ([paddockRing]) y una o mas zonas de
+ * exclusion ([exclusionRings], anillos abiertos como el del potrero), siempre >= 0 — ver §5 del
+ * diseno. "Superficie util" se calcula en quien llama como `superficie total - este valor`.
+ *
+ * Proyecta ambos al mismo plano local (ver [toLocalMetersPlaneWithRef]) y usa JTS para la
+ * interseccion/union topologica: necesaria porque los poligonos reales no son siempre convexos, y
+ * porque la union de las exclusiones evita restar dos veces la zona donde dos exclusiones se
+ * superponen entre si. El resultado se mide reproyectado a (lat, lon) con la formula geodesica
+ * propia de este archivo, nunca con el area plana de JTS. Antes de invocar JTS, descarta con un
+ * prefiltro de rectangulo envolvente las exclusiones que ni siquiera se acercan al potrero (ver
+ * §9bis). Aplica [MIN_OVERLAP_AREA_SQ_METERS] como umbral final, para no restar por una simple
+ * tangencia entre bordes o por imprecision de punto flotante.
+ */
+fun overlapAreaSqMeters(
+    paddockRing: List<Pair<Double, Double>>,
+    exclusionRings: List<List<Pair<Double, Double>>>
+): Double {
+    if (exclusionRings.isEmpty() || paddockRing.size < 3) return 0.0
+    val refLat = paddockRing[0].first
+    val refLon = paddockRing[0].second
+    val paddockBounds = boundsOf(paddockRing, refLon)
+    val candidateRings = exclusionRings.filter { it.size >= 3 && boundsOf(it, refLon).overlaps(paddockBounds) }
+    if (candidateRings.isEmpty()) return 0.0
+
+    val paddockPolygon = ringToJtsPolygon(paddockRing, refLat, refLon)
+    val exclusionPolygons = candidateRings.map { ringToJtsPolygon(it, refLat, refLon) }
+    var exclusionsUnion: Geometry = exclusionPolygons[0]
+    for (i in 1 until exclusionPolygons.size) {
+        exclusionsUnion = exclusionsUnion.union(exclusionPolygons[i])
+    }
+    val intersection = paddockPolygon.intersection(exclusionsUnion)
+    if (intersection.isEmpty) return 0.0
+
+    val overlap = jtsGeometryAreaSqMeters(intersection, refLat, refLon)
+    return if (overlap > MIN_OVERLAP_AREA_SQ_METERS) overlap else 0.0
 }

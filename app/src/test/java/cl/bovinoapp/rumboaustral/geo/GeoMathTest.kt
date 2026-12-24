@@ -231,4 +231,193 @@ class GeoMathTest {
         assertTrue(isValidPolygon(vertices))
         assertFalse(polygonHasSelfIntersection(vertices))
     }
+
+    @Test
+    fun overlapAreaEsCeroSinExclusiones() {
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.02)
+        assertEquals(0.0, overlapAreaSqMeters(paddock, emptyList()), 1e-6)
+    }
+
+    @Test
+    fun overlapAreaEsCeroCuandoLaExclusionNoTocaElPotrero() {
+        // Exclusion lejos del potrero: ni siquiera pasa el prefiltro de rectangulo envolvente.
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.02)
+        val exclusion = squareRing(lat0 = -54.0, lon0 = -71.5, sideDegrees = 0.02)
+        assertEquals(0.0, overlapAreaSqMeters(paddock, listOf(exclusion)), 1e-6)
+    }
+
+    @Test
+    fun overlapAreaDeUnaExclusionTotalmenteDentroDelPotreroEsSuSuperficie() {
+        // Caso "Campo Minado": una zona de exclusion chica, enteramente dentro del potrero.
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.02)
+        val exclusion = squareRing(lat0 = -52.99, lon0 = -70.49, sideDegrees = 0.005)
+        val expected = polygonAreaSqMeters(exclusion)
+        val actual = overlapAreaSqMeters(paddock, listOf(exclusion))
+        assertEquals(expected, actual, expected * 0.01)
+    }
+
+    @Test
+    fun overlapAreaDeUnaExclusionQueSoloCruzaUnBordeEsLaMitadAproximada() {
+        // Cuadrado de exclusion centrado justo en el borde este del potrero: la mitad queda adentro.
+        val sideDegrees = 0.02
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = sideDegrees)
+        val exclusionSide = 0.01
+        val exclusion = squareRing(
+            lat0 = -53.0 + sideDegrees / 2 - exclusionSide / 2,
+            lon0 = -70.5 + sideDegrees - exclusionSide / 2,
+            sideDegrees = exclusionSide
+        )
+        val expected = polygonAreaSqMeters(exclusion) / 2.0
+        val actual = overlapAreaSqMeters(paddock, listOf(exclusion))
+        assertEquals(expected, actual, expected * 0.02)
+    }
+
+    @Test
+    fun overlapAreaDeDosExclusionesSuperpuestasEntreSiNoSeRestaDosVeces() {
+        // Dos exclusiones que se superponen entre si (como "Campo Minado 1" y "2" en los datos
+        // reales inspeccionados): la union, no la suma, es lo que se resta del potrero. Ambas
+        // caen enteras dentro del potrero, asi que el valor esperado se puede calcular aparte por
+        // inclusion-exclusion: area(A) + area(B) - area(A ∩ B), con A ∩ B el rectangulo donde se
+        // superponen (ambos cuadrados son axis-aligned, asi que esa interseccion es facil de
+        // obtener a mano, independiente del codigo bajo prueba).
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.02)
+        val exclusionA = squareRing(lat0 = -52.995, lon0 = -70.495, sideDegrees = 0.006)
+        val exclusionB = squareRing(lat0 = -52.995, lon0 = -70.492, sideDegrees = 0.006)
+        // lonA: [-70.495, -70.489], lonB: [-70.492, -70.486] -> se superponen en [-70.492, -70.489]
+        // (ancho 0.003); la latitud es la misma en A y B (mismo lat0 y lado), asi que el alto de
+        // la interseccion es el lado completo, 0.006, no 0.003.
+        val intersectionAB = rectRing(lat0 = -52.995, lon0 = -70.492, latSideDegrees = 0.006, lonSideDegrees = 0.003)
+
+        val expectedUnion = polygonAreaSqMeters(exclusionA) + polygonAreaSqMeters(exclusionB) -
+            polygonAreaSqMeters(intersectionAB)
+        val overlapOfTwo = overlapAreaSqMeters(paddock, listOf(exclusionA, exclusionB))
+        assertEquals(expectedUnion, overlapOfTwo, expectedUnion * 0.01)
+
+        val sumOfBoth = overlapAreaSqMeters(paddock, listOf(exclusionA)) +
+            overlapAreaSqMeters(paddock, listOf(exclusionB))
+        assertTrue("la union debe ser menor que la suma de ambas por separado (se superponen)", overlapOfTwo < sumOfBoth)
+    }
+
+    @Test
+    fun overlapAreaCubreTodoElPotreroCuandoLaExclusionLoContiene() {
+        // Cobertura total: la exclusion es mas grande que el potrero y lo contiene entero.
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.02)
+        val exclusion = squareRing(lat0 = -53.001, lon0 = -70.501, sideDegrees = 0.022)
+        val expected = polygonAreaSqMeters(paddock)
+        val actual = overlapAreaSqMeters(paddock, listOf(exclusion))
+        assertEquals(expected, actual, expected * 0.01)
+    }
+
+    @Test
+    fun overlapAreaEnUnPotreroConcavoSoloCuentaLaParteQueCaeDentroDeLaL() {
+        // Potrero en forma de "L" (como el de poligonoConcavoCalculaLaSuperficieCorrecta): la
+        // exclusion cae justo en la esquina que la L no cubre, asi que solo una parte de la
+        // exclusion debe contar como solapamiento.
+        val s = 0.01
+        val paddock = listOf(
+            0.0 to 0.0,
+            2 * s to 0.0,
+            2 * s to s,
+            s to s,
+            s to 2 * s,
+            0.0 to 2 * s
+        )
+        // Cuadrado de lado s centrado en (s, s) -esquina que la L no cubre-, asi que ocupa
+        // [0.5s, 1.5s] en ambos ejes. La porcion que cae dentro del hueco de la L (el cuadrado
+        // [s, 2s] x [s, 2s]) es el cuadrado [s, 1.5s] x [s, 1.5s], de lado 0.5s: un cuarto del
+        // area de la exclusion (0.25 s² de 1 s²). Por lo tanto, el 75% restante de la exclusion
+        // cae dentro de la L y debe contarse como solapamiento.
+        val exclusionSide = s
+        val exclusion = squareRing(lat0 = s - exclusionSide / 2, lon0 = s - exclusionSide / 2, sideDegrees = exclusionSide)
+        val expected = polygonAreaSqMeters(exclusion) * 0.75
+        val actual = overlapAreaSqMeters(paddock, listOf(exclusion))
+        assertEquals(expected, actual, expected * 0.01)
+    }
+
+    @Test
+    fun overlapAreaSumaDosExclusionesDisjuntasComoUnMultipoligono() {
+        // Dos exclusiones separadas entre si, cada una dentro del potrero: la union (e
+        // interseccion con el potrero) es un MultiPolygon de dos partes, no un solo Polygon.
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.02)
+        val exclusionA = squareRing(lat0 = -52.995, lon0 = -70.495, sideDegrees = 0.003)
+        val exclusionB = squareRing(lat0 = -52.985, lon0 = -70.485, sideDegrees = 0.003)
+        val expected = polygonAreaSqMeters(exclusionA) + polygonAreaSqMeters(exclusionB)
+        val actual = overlapAreaSqMeters(paddock, listOf(exclusionA, exclusionB))
+        assertEquals(expected, actual, expected * 0.01)
+    }
+
+    @Test
+    fun overlapAreaDeUnMarcoConHuecoDescuentaSoloElAreaDelMarco() {
+        // Cuatro exclusiones en forma de "marco" (como un picture frame) alrededor de un hueco
+        // central: al unirse forman un solo poligono con un anillo interior (hueco). El
+        // solapamiento esperado es el area externa del marco menos la del hueco, nunca el area
+        // externa completa (eso pasaria si jtsPolygonAreaSqMeters no restara el hueco).
+        val outerSide = 0.012
+        val innerSide = 0.006
+        val lat0 = -53.0
+        val lon0 = -70.5
+        val barThickness = (outerSide - innerSide) / 2.0
+        val outer = squareRing(lat0, lon0, outerSide)
+        val paddock = squareRing(lat0 - 0.001, lon0 - 0.001, outerSide + 0.002)
+
+        val bottom = rectRing(lat0, lon0, barThickness, outerSide)
+        val top = rectRing(lat0 + barThickness + innerSide, lon0, barThickness, outerSide)
+        val left = rectRing(lat0 + barThickness, lon0, innerSide, barThickness)
+        val right = rectRing(lat0 + barThickness, lon0 + barThickness + innerSide, innerSide, barThickness)
+        val innerHole = rectRing(lat0 + barThickness, lon0 + barThickness, innerSide, innerSide)
+
+        val expected = polygonAreaSqMeters(outer) - polygonAreaSqMeters(innerHole)
+        val actual = overlapAreaSqMeters(paddock, listOf(top, bottom, left, right))
+        assertEquals(expected, actual, expected * 0.02)
+    }
+
+    @Test
+    fun overlapAreaFuncionaCuandoElPotreroCruzaElAntimeridiano() {
+        // El prefiltro de rectangulo envolvente usa diferencias de longitud
+        // (shortestLongitudeDeltaDegrees), no longitudes crudas: un potrero que cruza ±180° no
+        // debe terminar con un rectangulo que "cubre" casi todo el planeta (lo que aceptaria
+        // cualquier exclusion por error) ni, al reves, rechazar una exclusion que de verdad se
+        // superpone cerca de la linea.
+        val paddock = listOf(
+            0.0 to 179.9995,
+            0.0 to -179.9995,
+            0.0005 to -179.9995,
+            0.0005 to 179.9995
+        )
+        val exclusionCercaDeLaLinea = listOf(
+            0.0001 to 179.9997,
+            0.0001 to -179.9997,
+            0.0003 to -179.9997,
+            0.0003 to 179.9997
+        )
+        val expected = polygonAreaSqMeters(exclusionCercaDeLaLinea)
+        val actual = overlapAreaSqMeters(paddock, listOf(exclusionCercaDeLaLinea))
+        assertEquals(expected, actual, expected * 0.02)
+
+        // Una exclusion lejos (en longitud cruda, del otro lado del mundo) no debe contarse como
+        // solapamiento solo porque el bbox mal calculado del potrero "cruzado" cubriera cualquier
+        // longitud.
+        val exclusionLejana = squareRing(lat0 = 0.0, lon0 = 0.0, sideDegrees = 0.0005)
+        assertEquals(0.0, overlapAreaSqMeters(paddock, listOf(exclusionLejana)), 1e-6)
+    }
+
+    @Test
+    fun overlapAreaIgnoraUnaTangenciaPorDebajoDelUmbral() {
+        // Exclusion que solo toca el borde del potrero por fuera: el area de interseccion es ~0,
+        // debe quedar por debajo de MIN_OVERLAP_AREA_SQ_METERS y reportarse como 0.
+        val sideDegrees = 0.02
+        val paddock = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = sideDegrees)
+        val exclusion = squareRing(lat0 = -53.0 + sideDegrees, lon0 = -70.5, sideDegrees = 0.01)
+        assertEquals(0.0, overlapAreaSqMeters(paddock, listOf(exclusion)), 1e-6)
+    }
+
+    private fun squareRing(lat0: Double, lon0: Double, sideDegrees: Double): List<Pair<Double, Double>> =
+        rectRing(lat0, lon0, sideDegrees, sideDegrees)
+
+    private fun rectRing(lat0: Double, lon0: Double, latSideDegrees: Double, lonSideDegrees: Double): List<Pair<Double, Double>> = listOf(
+        lat0 to lon0,
+        lat0 to lon0 + lonSideDegrees,
+        lat0 + latSideDegrees to lon0 + lonSideDegrees,
+        lat0 + latSideDegrees to lon0
+    )
 }

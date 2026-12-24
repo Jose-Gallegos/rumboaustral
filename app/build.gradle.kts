@@ -104,6 +104,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.zxing.android.embedded)
     implementation(libs.zxing.core)
+    implementation(libs.jts.core)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
