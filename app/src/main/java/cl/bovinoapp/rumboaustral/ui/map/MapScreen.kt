@@ -49,6 +49,15 @@ import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotationOptions
 import com.mapbox.maps.plugin.annotation.generated.createPolylineAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.PolygonAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.createPolygonAnnotationManager
+import cl.bovinoapp.rumboaustral.data.Area
+import cl.bovinoapp.rumboaustral.data.AreaKind
+import cl.bovinoapp.rumboaustral.geo.isValidPolygon
+import cl.bovinoapp.rumboaustral.geo.polygonAreaHectares
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Hexagon
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -499,10 +508,51 @@ fun MapScreen(
         }
     }
 
-    // Áreas (potreros/exclusiones): visualización de solo-lectura, sin selección ni edición todavía
-    // (ver docs/areas-georreferenciadas-diseno.md §9.4). Se dibuja en PolygonLayer.kt.
+    // Áreas (potreros/exclusiones): visualización, selección y creación/edición de polígonos — ver
+    // docs/areas-georreferenciadas-diseno.md §9.4/§9.5. Dibujo y lógica de arrastre en PolygonLayer.kt.
     val areaPolygonManagerRef = remember { mutableStateOf<PolygonAnnotationManager?>(null) }
-    AreaPolygonsEffect(areaPolygonManagerRef, container.areasRepository)
+    val areaScope = rememberCoroutineScope()
+    val areas by remember(container.areasRepository) { container.areasRepository.observeAll() }.collectAsState(initial = emptyList())
+    val selectedAreaId = remember { mutableStateOf<Long?>(null) }
+    val selectedArea = remember(areas, selectedAreaId.value) { areas.firstOrNull { it.id == selectedAreaId.value } }
+    val selectedAreaHectares = remember { mutableStateOf<Double?>(null) }
+    val areaToDelete = remember { mutableStateOf<Area?>(null) }
+    // Borrador de un área en creación o edición de geometría (ver AreaDraft en PolygonLayer.kt).
+    val areaDraft = remember { mutableStateOf<AreaDraft?>(null) }
+    val showNewAreaDialog = remember { mutableStateOf(false) }
+    val areaDraftError = remember { mutableStateOf<String?>(null) }
+    val savingAreaDraft = remember { mutableStateOf(false) }
+    AreaPolygonsEffect(areaPolygonManagerRef, container.areasRepository, hiddenAreaId = areaDraft.value?.editingAreaId) { id ->
+        if (areaDraft.value == null && !savingNewPoint.value) {
+            selectedPointId.value = null
+            pendingNewPoint.value = null
+            selectedAreaId.value = id
+            areaDraftError.value = null
+        }
+    }
+
+    // Vista previa del borrador (polígono o línea abierta) y marcadores arrastrables por vértice.
+    val draftPolygonManagerRef = remember { mutableStateOf<PolygonAnnotationManager?>(null) }
+    val draftLineManagerRef = remember { mutableStateOf<PolylineAnnotationManager?>(null) }
+    val areaVertexManagerRef = remember { mutableStateOf<PointAnnotationManager?>(null) }
+    val areaVertexBitmap = remember { createAreaVertexBitmap() }
+    AreaDraftEffect(areaDraft.value, draftPolygonManagerRef, draftLineManagerRef, areaVertexManagerRef, areaVertexBitmap) { vertices ->
+        if (!savingAreaDraft.value) {
+            areaDraft.value = areaDraft.value?.copy(vertices = vertices)
+            areaDraftError.value = null
+        }
+    }
+
+    // Hectáreas del área seleccionada (no la que se está editando): referencia simple, el cálculo
+    // completo de superficie útil (con exclusiones descontadas) vive en la pantalla de gestión de
+    // áreas (§9 del diseño, pendiente).
+    LaunchedEffect(selectedArea?.id, selectedArea?.geometryUpdatedAt) {
+        val area = selectedArea
+        selectedAreaHectares.value = if (area != null) {
+            val vertices = container.areasRepository.getVertices(area.id).map { it.latitude to it.longitude }
+            if (vertices.size >= 3) polygonAreaHectares(vertices) else null
+        } else null
+    }
 
     // Recorridos guardados que el usuario eligio ver: una linea por recorrido, con un color propio. Los puntos de un
     // recorrido terminado no cambian, asi que se cachean por ID (con su hora, para el informativo de la cruz).
@@ -778,11 +828,14 @@ fun MapScreen(
         )
         manager.addClickListener(OnPointAnnotationClickListener { annotation ->
             // Mientras se guarda el punto pendiente no se admite otra selección: su onSaved cerraría esta.
-            if (savingNewPoint.value) return@OnPointAnnotationClickListener true
+            // Tampoco mientras se dibuja/edita un área: seleccionar un waypoint ahí superpondría su
+            // tarjeta con la del borrador al terminar.
+            if (savingNewPoint.value || areaDraft.value != null) return@OnPointAnnotationClickListener true
             selectedPointId.value = annotation.getData()?.asLong
             // Toque directo: aunque la cruz esté sobre el mismo punto, que no se cierre solo al alejarla.
             lastCrosshairPointId.value = null
             pendingNewPoint.value = null
+            selectedAreaId.value = null
             true
         })
         // Tocar un grupo acerca el mapa a él para que se separe en grupos más chicos o puntos sueltos.
@@ -872,10 +925,11 @@ fun MapScreen(
     // Al salir la cruz de un punto que ella misma seleccionó, se libera la selección (no así si el punto
     // seleccionado vino de un toque directo sobre otro waypoint).
     val isMeasuring = measureOrigin != null
-    LaunchedEffect(crosshairPoint?.id, isMeasuring, pendingNewPoint.value) {
-        if (isMeasuring || pendingNewPoint.value != null) return@LaunchedEffect
+    LaunchedEffect(crosshairPoint?.id, isMeasuring, pendingNewPoint.value, areaDraft.value) {
+        if (isMeasuring || pendingNewPoint.value != null || areaDraft.value != null) return@LaunchedEffect
         if (crosshairPoint != null) {
             selectedPointId.value = crosshairPoint.id
+            selectedAreaId.value = null
             lastCrosshairPointId.value = crosshairPoint.id
         } else if (selectedPointId.value != null && selectedPointId.value == lastCrosshairPointId.value) {
             selectedPointId.value = null
@@ -981,6 +1035,14 @@ fun MapScreen(
                     polylineManagerRef.value = annotations.createPolylineAnnotationManager()
                     courseManagerRef.value = annotations.createPolylineAnnotationManager()
                     measureManagerRef.value = annotations.createPolylineAnnotationManager()
+                    // Borrador de área en creación/edición: por encima de las áreas guardadas y los
+                    // recorridos, para que la vista previa y los vértices arrastrables siempre se vean.
+                    draftPolygonManagerRef.value = annotations.createPolygonAnnotationManager()
+                    draftLineManagerRef.value = annotations.createPolylineAnnotationManager()
+                    areaVertexManagerRef.value = annotations.createPointAnnotationManager().also { manager ->
+                        manager.iconAllowOverlap = true
+                        manager.iconIgnorePlacement = true
+                    }
                     // El centro inicial no depende de que la cámara cambie: la medición puede empezar con el mapa quieto.
                     mapboxMap.cameraState.center.let { cameraCenter.value = LatLon(it.latitude(), it.longitude()) }
                     // El administrador de marcadores se crea aparte (según el agrupamiento elegido); al crearse
@@ -989,6 +1051,9 @@ fun MapScreen(
                         if (savingNewPoint.value) return@OnMapClickListener false
                         selectedPointId.value = null
                         pendingNewPoint.value = null
+                        // Tocar el mapa vacío no cancela un borrador en curso (solo se cancela con su
+                        // propio botón), pero sí cierra la tarjeta de un área ya guardada que no se está editando.
+                        if (areaDraft.value == null) selectedAreaId.value = null
                         false
                     })
                     gestures.addOnMoveListener(object : OnMoveListener {
@@ -999,8 +1064,11 @@ fun MapScreen(
                         override fun onMoveEnd(detector: MoveGestureDetector) {}
                     })
                     gestures.addOnMapLongClickListener(OnMapLongClickListener { clicked ->
-                        if (savingNewPoint.value) return@OnMapLongClickListener true
+                        // Mientras se dibuja un área, la pulsación larga no debe abrir la tarjeta de
+                        // waypoint nuevo (los vértices se agregan con su propio botón, sobre la cruz).
+                        if (savingNewPoint.value || areaDraft.value != null) return@OnMapLongClickListener true
                         selectedPointId.value = null
+                        selectedAreaId.value = null
                         pendingNewPoint.value = LatLon(clicked.latitude(), clicked.longitude())
                         true
                     })
@@ -1105,6 +1173,28 @@ fun MapScreen(
                     }
                 }
             }
+            // Borrador de área: cantidad de vértices puestos hasta ahora y, si "Finalizar"/"Guardar"
+            // rechazó el polígono, el motivo (ver docs/areas-georreferenciadas-diseno.md §9.5).
+            areaDraft.value?.let { draft ->
+                Card {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 12.dp)
+                    ) {
+                        Icon(Icons.Filled.Hexagon, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Column(modifier = Modifier.padding(start = 8.dp).widthIn(max = 200.dp)) {
+                            Text(
+                                if (draft.editingAreaId == null) "Nueva área" else "Editando geometría",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text("${draft.vertices.size} vértice(s)", style = MaterialTheme.typography.bodyMedium)
+                            areaDraftError.value?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (showFilters.value) {
@@ -1139,6 +1229,96 @@ fun MapScreen(
                     TextButton(onClick = { pointToDelete.value = null }) { Text("Cancelar") }
                 }
             )
+        }
+
+        areaToDelete.value?.let { area ->
+            AlertDialog(
+                onDismissRequest = { areaToDelete.value = null },
+                title = { Text("Eliminar área") },
+                text = { Text("¿Eliminar \"${area.name}\"? Esta acción no se puede deshacer.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        areaScope.launch { container.areasRepository.delete(area.id) }
+                        if (selectedAreaId.value == area.id) selectedAreaId.value = null
+                        areaToDelete.value = null
+                    }) { Text("Eliminar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { areaToDelete.value = null }) { Text("Cancelar") }
+                }
+            )
+        }
+
+        if (showNewAreaDialog.value) {
+            AreaSaveDialog(
+                initialKind = areaDraft.value?.kind ?: AreaKind.PADDOCK,
+                saving = savingAreaDraft.value,
+                onDismiss = { showNewAreaDialog.value = false },
+                onConfirm = { name, kind ->
+                    val draft = areaDraft.value
+                    if (draft != null) {
+                        savingAreaDraft.value = true
+                        areaScope.launch {
+                            try {
+                                val id = container.areasRepository.create(Area(name = name, kind = kind), draft.vertices)
+                                selectedAreaId.value = id
+                                areaDraft.value = null
+                                showNewAreaDialog.value = false
+                            } catch (e: IllegalArgumentException) {
+                                areaDraftError.value = "No se pudo guardar: polígono inválido"
+                                showNewAreaDialog.value = false
+                            } finally {
+                                savingAreaDraft.value = false
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        selectedArea?.let { area ->
+            Card(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 16.dp, bottom = 24.dp, end = 104.dp)
+                    .fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(start = 12.dp, top = 8.dp, end = 4.dp, bottom = 4.dp)) {
+                    Text(
+                        area.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        if (area.kind == AreaKind.PADDOCK) "Potrero" else "Zona de exclusión",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    selectedAreaHectares.value?.let { hectares ->
+                        Text("%.2f ha".format(hectares), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    val buttonSize = Modifier.size(40.dp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        IconButton(modifier = buttonSize, onClick = {
+                            val areaId = area.id
+                            areaScope.launch {
+                                val vertices = container.areasRepository.getVertices(areaId).map { it.latitude to it.longitude }
+                                areaDraft.value = AreaDraft(editingAreaId = areaId, vertices = vertices, kind = area.kind)
+                                selectedAreaId.value = null
+                                areaDraftError.value = null
+                            }
+                        }) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Editar geometría")
+                        }
+                        IconButton(modifier = buttonSize, onClick = { areaToDelete.value = area }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Eliminar")
+                        }
+                        IconButton(modifier = buttonSize, onClick = { selectedAreaId.value = null }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cerrar")
+                        }
+                    }
+                }
+            }
         }
 
         selectedPoint?.let { point ->
@@ -1294,7 +1474,9 @@ fun MapScreen(
 
         // Informativo del recorrido guardado bajo la cruz: solo si no hay otra tarjeta ni el chip de
         // grabación ocupando el mismo lugar (ambos van en la esquina inferior izquierda).
-        if (selectedPoint == null && pendingNewPoint.value == null && !isMeasuring && recordingSnapshot == null) {
+        if (selectedPoint == null && pendingNewPoint.value == null && !isMeasuring && recordingSnapshot == null &&
+            selectedArea == null && areaDraft.value == null
+        ) {
             trackPointStats?.let { stats ->
                 Card(
                     modifier = Modifier
@@ -1329,66 +1511,160 @@ fun MapScreen(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-        FloatingActionButton(onClick = { showFilters.value = true }) {
-            BadgedBox(badge = { if (filter.isActive) Badge { Text("${filter.activeKinds}") } }) {
-                Icon(Icons.Filled.FilterList, contentDescription = "Filtros y colores")
+        if (areaDraft.value == null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+            FloatingActionButton(onClick = { showFilters.value = true }) {
+                BadgedBox(badge = { if (filter.isActive) Badge { Text("${filter.activeKinds}") } }) {
+                    Icon(Icons.Filled.FilterList, contentDescription = "Filtros y colores")
+                }
             }
-        }
 
-        FloatingActionButton(
-            onClick = {
-                if (savingNewPoint.value) return@FloatingActionButton
-                mapViewRef.value?.mapboxMap?.cameraState?.center?.let {
+            FloatingActionButton(
+                onClick = {
+                    if (savingNewPoint.value) return@FloatingActionButton
+                    // Un área nueva empieza sin vértices: se agregan con el FAB propio del modo de
+                    // dibujo, centrado en la cruz (ver docs/areas-georreferenciadas-diseno.md §9.5).
                     selectedPointId.value = null
-                    pendingNewPoint.value = LatLon(it.latitude(), it.longitude())
+                    pendingNewPoint.value = null
+                    selectedAreaId.value = null
+                    areaDraftError.value = null
+                    areaDraft.value = AreaDraft(editingAreaId = null, vertices = emptyList(), kind = AreaKind.PADDOCK)
                 }
+            ) {
+                Icon(Icons.Filled.Hexagon, contentDescription = "Nueva área")
             }
-        ) {
-            Icon(Icons.Filled.AddLocation, contentDescription = "Crear waypoint en el centro del mapa")
-        }
 
-        FloatingActionButton(
-            onClick = {
-                val loc = currentLocation
-                val map = mapViewRef.value?.mapboxMap
-                if (loc != null && map != null) {
-                    map.flyTo(
-                        CameraOptions.Builder()
-                            .center(GeoPoint.fromLngLat(loc.longitude, loc.latitude))
-                            .zoom(maxOf(map.cameraState.zoom, 15.0))
-                            .build(),
-                        mapAnimationOptions { duration(800) }
-                    )
-                    // Reactiva el seguimiento: el mapa volvera a centrarse solo con cada fix de GPS.
-                    store.autoCenterPending = true
+            FloatingActionButton(
+                onClick = {
+                    if (savingNewPoint.value) return@FloatingActionButton
+                    mapViewRef.value?.mapboxMap?.cameraState?.center?.let {
+                        selectedPointId.value = null
+                        selectedAreaId.value = null
+                        pendingNewPoint.value = LatLon(it.latitude(), it.longitude())
+                    }
                 }
+            ) {
+                Icon(Icons.Filled.AddLocation, contentDescription = "Crear waypoint en el centro del mapa")
             }
-        ) {
-            Icon(Icons.Filled.MyLocation, contentDescription = "Centrar en mi ubicacion")
-        }
 
-        FloatingActionButton(
-            onClick = {
+            FloatingActionButton(
+                onClick = {
+                    val loc = currentLocation
+                    val map = mapViewRef.value?.mapboxMap
+                    if (loc != null && map != null) {
+                        map.flyTo(
+                            CameraOptions.Builder()
+                                .center(GeoPoint.fromLngLat(loc.longitude, loc.latitude))
+                                .zoom(maxOf(map.cameraState.zoom, 15.0))
+                                .build(),
+                            mapAnimationOptions { duration(800) }
+                        )
+                        // Reactiva el seguimiento: el mapa volvera a centrarse solo con cada fix de GPS.
+                        store.autoCenterPending = true
+                    }
+                }
+            ) {
+                Icon(Icons.Filled.MyLocation, contentDescription = "Centrar en mi ubicacion")
+            }
+
+            FloatingActionButton(
+                onClick = {
+                    if (recordingSnapshot != null) {
+                        TrackRecordingService.stop(mapContext)
+                    } else {
+                        val name = "Recorrido " + SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date())
+                        TrackRecordingService.start(mapContext, name)
+                    }
+                }
+            ) {
                 if (recordingSnapshot != null) {
-                    TrackRecordingService.stop(mapContext)
+                    Icon(Icons.Filled.Stop, contentDescription = "Detener grabacion")
                 } else {
-                    val name = "Recorrido " + SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date())
-                    TrackRecordingService.start(mapContext, name)
+                    Icon(Icons.Filled.FiberManualRecord, contentDescription = "Grabar recorrido")
                 }
             }
-        ) {
-            if (recordingSnapshot != null) {
-                Icon(Icons.Filled.Stop, contentDescription = "Detener grabacion")
-            } else {
-                Icon(Icons.Filled.FiberManualRecord, contentDescription = "Grabar recorrido")
             }
-        }
+        } else {
+            // Modo de dibujo/edición de un área: reemplaza el resto de los FAB mientras dura (ver
+            // AreaDraft). Agregar vértice usa el centro del mapa (la cruz), como la medición de
+            // distancia; cada vértice ya puesto se puede arrastrar directamente sobre el mapa.
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                FloatingActionButton(
+                    onClick = {
+                        if (savingAreaDraft.value) return@FloatingActionButton
+                        val draft = areaDraft.value ?: return@FloatingActionButton
+                        val center = mapViewRef.value?.mapboxMap?.cameraState?.center ?: return@FloatingActionButton
+                        areaDraft.value = draft.copy(vertices = draft.vertices + (center.latitude() to center.longitude()))
+                        areaDraftError.value = null
+                    }
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Agregar vértice en el centro del mapa")
+                }
+                FloatingActionButton(
+                    onClick = {
+                        if (savingAreaDraft.value) return@FloatingActionButton
+                        val draft = areaDraft.value ?: return@FloatingActionButton
+                        if (draft.vertices.isNotEmpty()) {
+                            areaDraft.value = draft.copy(vertices = draft.vertices.dropLast(1))
+                            areaDraftError.value = null
+                        }
+                    }
+                ) {
+                    Icon(Icons.Filled.Undo, contentDescription = "Quitar último vértice")
+                }
+                FloatingActionButton(
+                    onClick = {
+                        if (savingAreaDraft.value) return@FloatingActionButton
+                        val draft = areaDraft.value ?: return@FloatingActionButton
+                        if (!isValidPolygon(draft.vertices)) {
+                            areaDraftError.value =
+                                "Polígono inválido: necesita al menos 3 vértices distintos, no colineales y sin cruzarse"
+                            return@FloatingActionButton
+                        }
+                        val editingId = draft.editingAreaId
+                        if (editingId == null) {
+                            showNewAreaDialog.value = true
+                        } else {
+                            savingAreaDraft.value = true
+                            areaScope.launch {
+                                try {
+                                    container.areasRepository.updateGeometry(editingId, draft.vertices)
+                                    selectedAreaId.value = editingId
+                                    areaDraft.value = null
+                                } catch (e: IllegalArgumentException) {
+                                    areaDraftError.value = "No se pudo guardar: polígono inválido"
+                                } finally {
+                                    savingAreaDraft.value = false
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = if (areaDraft.value?.editingAreaId == null) "Finalizar área" else "Guardar geometría"
+                    )
+                }
+                FloatingActionButton(
+                    onClick = {
+                        if (savingAreaDraft.value) return@FloatingActionButton
+                        areaDraft.value = null
+                        areaDraftError.value = null
+                    }
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Cancelar")
+                }
+            }
         }
 
         recordingSnapshot?.let { snapshot ->
