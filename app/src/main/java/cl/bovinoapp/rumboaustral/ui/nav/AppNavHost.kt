@@ -10,6 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +75,27 @@ private val bottomTabs = listOf(
 @Composable
 fun AppNavHost(container: AppContainer) {
     val navController = rememberNavController()
+
+    // Si llegó un KML/KMZ por "Abrir con"/"Compartir" (ver MainActivity.handleIncomingShare),
+    // AreasListScreen es quien sabe importarlos (la cola admite más de uno, ver
+    // ShareImportStore); acá solo hace falta llevar al usuario a esa pestaña para que los vea.
+    val shareImportQueue by container.shareImportStore.queue.collectAsState()
+    // Solo navega cuando la cola CRECE (llega un archivo nuevo), no cuando se achica al
+    // consumirse uno: si quedan otros pendientes, el tamano baja pero sigue "no vacio", y
+    // sin esta comparacion se repetiria la navegacion a Areas por cada archivo consumido
+    // aunque el usuario ya este ahi (launchSingleTop lo haria inofensivo, pero seguiria
+    // siendo una navegacion de sobra).
+    var lastShareImportQueueSize by remember { mutableIntStateOf(0) }
+    LaunchedEffect(shareImportQueue) {
+        if (shareImportQueue.size > lastShareImportQueueSize) {
+            navController.navigate(ROUTE_AREAS) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+        lastShareImportQueueSize = shareImportQueue.size
+    }
 
     // Salir con doble Atras solo desde el mapa (raiz); en el resto Atras conserva su funcion habitual.
     val currentEntry by navController.currentBackStackEntryAsState()

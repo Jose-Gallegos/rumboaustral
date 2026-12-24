@@ -1,7 +1,6 @@
 package cl.bovinoapp.rumboaustral.ui.areas
 
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +46,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +60,7 @@ import cl.bovinoapp.rumboaustral.data.LABEL_PALETTE
 import cl.bovinoapp.rumboaustral.data.Label
 import cl.bovinoapp.rumboaustral.ui.areasViewModelFactory
 import cl.bovinoapp.rumboaustral.ui.labels.ColorDot
+import kotlinx.coroutines.launch
 
 /**
  * Pantalla "Áreas" (ver docs/areas-georreferenciadas-diseno.md §8/§9, punto 6): lista los potreros
@@ -97,13 +98,25 @@ fun AreasListScreen(container: AppContainer, onShowAreaOnMap: () -> Unit) {
             viewModel.consumeMessage()
         }
     }
+    val coroutineScope = rememberCoroutineScope()
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            val resolver = context.contentResolver
-            val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            } ?: uri.lastPathSegment ?: "archivo"
-            viewModel.loadAreaImport(fileName) { resolver.openInputStream(uri) }
+        if (uri != null) coroutineScope.launch { importAreasFromUri(context, viewModel, uri) }
+    }
+    // KML/KMZ recibido por "Abrir con"/"Compartir" desde otra app (ver
+    // MainActivity.handleIncomingShare y ShareImportStore). loadAreaImportFromUri decide si lo
+    // acepta y, si lo hace, consume el pedido de forma síncrona (antes de que esta corrutina
+    // llegue a suspenderse): así, si cambia shareImportQueue (clave de este mismo
+    // LaunchedEffect) al consumirlo, no hay nada en vuelo que Compose pueda cancelar a mitad de
+    // camino y perder. Las cuatro fases de una importación (importing/saving/pendingImport/
+    // importPreview) entran como clave para que, si está ocupado, se reintente solo apenas
+    // termine la que esté en curso, en vez de descartar el archivo compartido. La cola (no un
+    // único pendiente) admite que lleguen varios "Compartir" seguidos sin que el siguiente pise
+    // al anterior; acá solo se procesa el primero de la cola a la vez.
+    val shareImportQueue by container.shareImportStore.queue.collectAsState()
+    LaunchedEffect(shareImportQueue, importing, saving, pendingImport, importPreview) {
+        val uri = shareImportQueue.firstOrNull() ?: return@LaunchedEffect
+        viewModel.loadAreaImportFromUri(context.contentResolver, uri) {
+            container.shareImportStore.consumeFirst()
         }
     }
     val exportPicker = rememberLauncherForActivityResult(
@@ -272,6 +285,12 @@ fun AreasListScreen(container: AppContainer, onShowAreaOnMap: () -> Unit) {
         }
     }
     }
+}
+
+/** Resolución del nombre unificada en AreasViewModel.resolveDisplayName (antes estaba duplicada acá). */
+private suspend fun importAreasFromUri(context: android.content.Context, viewModel: AreasViewModel, uri: Uri) {
+    val resolver = context.contentResolver
+    viewModel.loadAreaImport(viewModel.resolveDisplayName(resolver, uri)) { resolver.openInputStream(uri) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

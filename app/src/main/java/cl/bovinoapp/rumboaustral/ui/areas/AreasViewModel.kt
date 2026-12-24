@@ -1,5 +1,8 @@
 package cl.bovinoapp.rumboaustral.ui.areas
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -221,7 +224,61 @@ class AreasViewModel(
     fun loadAreaImport(fileName: String, open: () -> InputStream?) {
         if (_importing.value) return
         _importing.value = true
+        viewModelScope.launch { runImport(fileName, open) }
+    }
+
+    /**
+     * Si hay otra importación en curso en cualquiera de sus fases: leyendo el archivo
+     * (`importing`), esperando que se resuelva una colección ambigua (`pendingImport`), mostrando
+     * la vista previa de reconciliación (`importPreview`) o guardando (`saving`).
+     */
+    private fun isImportBusy() =
+        _importing.value || _saving.value || _pendingImport.value != null || _importPreview.value != null
+
+    /**
+     * Variante de [loadAreaImport] para un `Uri` recibido por "Abrir con"/"Compartir" desde otra
+     * app (ver `ShareImportStore`/`MainActivity.handleIncomingShare`): la resolución del nombre
+     * también corre en `viewModelScope`, no en el `LaunchedEffect` del composable que la dispara.
+     * Si ese `LaunchedEffect` resolviera el nombre él mismo y recién después llamara a
+     * [onAccepted] para consumir el pedido, consumirlo cambiaría `pendingShareImport` — una de
+     * las claves de ese mismo `LaunchedEffect` — y Compose podría cancelarlo a mitad de camino,
+     * perdiendo el archivo compartido en silencio. Acá [onAccepted] se llama de forma síncrona,
+     * antes de que esta función retorne, así que el `LaunchedEffect` que la invoca nunca llega a
+     * suspenderse esperando nada de esto.
+     *
+     * Si [isImportBusy] (ver ahí los cuatro estados que cuentan), no acepta el archivo: no llama
+     * a [onAccepted], así que el pedido queda pendiente en el store tal cual estaba y el llamador
+     * puede reintentar más tarde (el `LaunchedEffect` de `AreasListScreen` lo hace solo, con esos
+     * mismos cuatro estados como clave).
+     */
+    fun loadAreaImportFromUri(resolver: ContentResolver, uri: Uri, onAccepted: () -> Unit) {
+        if (isImportBusy()) return
+        _importing.value = true
+        onAccepted()
         viewModelScope.launch {
+            runImport(resolveDisplayName(resolver, uri)) { resolver.openInputStream(uri) }
+        }
+    }
+
+    /**
+     * Nombre visible de [uri] para mostrarlo en la lista o en mensajes; único lugar que lo
+     * resuelve (antes estaba duplicado entre acá y `AreasListScreen`). En hilo de IO, no el
+     * principal: `query()` puede bloquear esperando a un `ContentProvider` lento, y si el `Uri`
+     * ya no es accesible puede lanzar en vez de devolver `null` — el nombre es solo cosmético,
+     * así que se cae a `lastPathSegment`/"archivo" en vez de tumbar la pantalla.
+     */
+    suspend fun resolveDisplayName(resolver: ContentResolver, uri: Uri): String =
+        withContext(Dispatchers.IO) {
+            try {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            } catch (e: Exception) {
+                null
+            }
+        } ?: uri.lastPathSegment ?: "archivo"
+
+    private suspend fun runImport(fileName: String, open: () -> InputStream?) {
             try {
                 val parsed = withContext(Dispatchers.IO) {
                     (open() ?: throw ImportFormatException("No se pudo abrir el archivo")).use { AreaFileParser.parse(it) }
@@ -230,7 +287,7 @@ class AreasViewModel(
                     _message.value = if (parsed.skippedPlacemarks > 0) {
                         "El archivo no tiene polígonos ni líneas (solo puntos u otra geometría; usa Puntos para importarlos)"
                     } else "El archivo no contiene polígonos ni líneas"
-                    return@launch
+                    return
                 }
                 val existingZones = labelsRepository.observeAll().first().filter { it.kind == LabelKind.ZONE }
                 val folderKeys = folderKeysOf(parsed)
@@ -271,7 +328,6 @@ class AreasViewModel(
             } finally {
                 _importing.value = false
             }
-        }
     }
 
     fun dismissPendingImport() {

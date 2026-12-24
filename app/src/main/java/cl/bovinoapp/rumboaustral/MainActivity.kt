@@ -1,12 +1,16 @@
 package cl.bovinoapp.rumboaustral
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.IntentCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,8 +34,15 @@ import cl.bovinoapp.rumboaustral.ui.theme.RumboAustralTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Se usa en el campo, a menudo a plena luz del día, mirando el mapa o un recorrido en
+        // vivo: la pantalla no debe apagarse ni pedir desbloqueo sola mientras la app está abierta.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         val container = (application as RumboAustralApp).container
+        // Solo en un arranque en frío: savedInstanceState != null es una recreación (rotar la
+        // pantalla, cambio de configuración) con el mismo intent de siempre, que ya se procesó.
+        // Un intent nuevo en caliente llega por onNewIntent, no por acá.
+        if (savedInstanceState == null) handleIncomingShare(container, intent)
         setContent {
             RumboAustralTheme {
                 var hasLocationPermission by remember { mutableStateOf(hasLocationPermission()) }
@@ -75,6 +86,30 @@ class MainActivity : ComponentActivity() {
         return fine == android.content.pm.PackageManager.PERMISSION_GRANTED ||
             coarse == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
+
+    // `singleTask` (ver AndroidManifest.xml): si la app ya está abierta y llega un nuevo "Abrir
+    // con"/"Compartir" se reutiliza esta instancia en vez de crear otra, así que hay que mirar el
+    // intent nuevo acá; `onCreate` solo ve el de un arranque en frío.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShare((application as RumboAustralApp).container, intent)
+    }
+}
+
+/**
+ * Si [intent] es un "Abrir con" (ACTION_VIEW) o "Compartir" (ACTION_SEND) de un KML/KMZ (ver
+ * los intent-filter de MainActivity en AndroidManifest.xml), dejar su Uri en
+ * [AppContainer.shareImportStore] para que `AppNavHost` navegue a la pestaña Áreas y
+ * `AreasListScreen` lo importe, igual que ya hace con el selector de archivos propio.
+ */
+private fun handleIncomingShare(container: AppContainer, intent: Intent?) {
+    val uri = when (intent?.action) {
+        Intent.ACTION_VIEW -> intent.data
+        Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        else -> null
+    } ?: return
+    container.shareImportStore.request(uri)
 }
 
 @Composable

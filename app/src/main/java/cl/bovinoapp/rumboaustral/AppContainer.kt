@@ -29,6 +29,7 @@ class AppContainer(context: Context) {
     val compassTracker = CompassTracker(context)
     val offlineRegionsRepository = OfflineRegionsRepository()
     val mapStateStore = MapStateStore(context)
+    val shareImportStore = ShareImportStore()
 
     /**
      * Cierra los recorridos que quedaron sin terminar en un proceso anterior (crash, kill del sistema): el servicio
