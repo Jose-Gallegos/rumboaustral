@@ -13,28 +13,13 @@ quedan en el mismo directorio del sitio, `/var/www/html/rumboaustral/`.
 
 ## Publicar una versión
 
-Desde la raíz, con `main` limpia y todos los cambios confirmados, ejecuta en Windows
-(reemplaza el número por la versión nueva):
-
-```powershell
-.\scripts\release\publish-release.bat 1.1.0
-```
-
-Requiere Python 3.11+, JDK de Android Studio, Android Build Tools 37.0.0, firma
-de release y token de Mapbox configurados, Git, GitHub CLI autenticada, curl y
-acceso SSH a `bovino-web` con sudo. Si existe `scripts/release/vX.Y.Z.md` en el
-commit, se usa como notas. En otro caso GitHub genera las notas.
-
-El script aumenta `versionCode`, ejecuta las pruebas unitarias, compila y comprueba
-la firma y versión, actualiza el HTML y sube a GitHub los commits de main y el tag.
-Verifica el APK del borrador, publica y comprueba los archivos por HTTPS y marca
-el release como último. Si falla después de subir el tag, revisa el estado del
-borrador y del sitio antes de continuar manualmente con el mismo APK de
-`build/RumboAustral-vX.Y.Z.apk`. No vuelvas a incrementar la versión.
+Sigue la [guía de publicación](../../RELEASING.md). El script actualiza la versión,
+el tamaño, la fecha, la huella y las novedades entre los marcadores HTML de
+`news`. Conserva esos marcadores al editar la página.
 
 ## Publicación manual del sitio
 
-1. Genera el APK de release con `.\gradlew.bat :app:assembleRelease` desde la raíz del proyecto.
+1. Recupera el APK firmado original de GitHub Releases o de `build/RumboAustral-vX.Y.Z.apk`.
    Comprueba la firma con `apksigner verify --print-certs` sobre el APK generado.
 2. Actualiza en `index.html` la versión, el tamaño, la fecha y la huella SHA-256.
    En PowerShell, obtén la huella con `Get-FileHash app/build/outputs/apk/release/app-release.apk -Algorithm SHA256`.

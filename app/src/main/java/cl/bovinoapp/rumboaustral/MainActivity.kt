@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
                 if (hasLocationPermission) {
                     AppNavHost(container = container)
+                    ReleaseNotesDialog()
                 } else {
                     PermissionRequiredScreen { launcher.launch(
                         arrayOf(

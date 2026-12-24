@@ -1,6 +1,9 @@
 """Publish the signed Android release to GitHub and ganaderos.cl from Windows."""
 import argparse
 import hashlib
+import json
+from html import escape
+from zipfile import ZipFile
 import os
 import re
 import subprocess
@@ -41,66 +44,174 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+ASSET = Path("app/src/main/assets/release-notes.md")
+LOG = Path("CHANGELOG.md")
+
+
+def render(version, notes):
+    require(notes and "[Completar]" not in notes, "Completa las novedades antes de publicar.")
+    html = [f'<details open><summary>Novedades de la versión {version}</summary>']
+    listing = False
+    for line in notes.splitlines():
+        if listing and not line.startswith("- "):
+            html.append("</ul>")
+            listing = False
+        if line.startswith("- "):
+            if not listing:
+                html.append("<ul>")
+            listing = True
+            html.append(f"<li>{escape(line[2:])}</li>")
+        elif line.startswith("## "):
+            html.append(f"<h3>{escape(line[3:])}</h3>")
+        elif line.strip():
+            html.append(f"<p>{escape(line)}</p>")
+    if listing:
+        html.append("</ul>")
+    html.append("</details>")
+    return "\n".join(html)
+
+
+def documents(version, notes):
+    page = replace(PAGE.read_text("utf8"), r"(?s)<!-- news -->.*?<!-- /news -->",
+                   "<!-- news -->\n" + render(version, notes) + "\n<!-- /news -->")
+    log = LOG.read_text("utf8")
+    tag = "v" + version
+    require(f"## [{tag}]" not in log, "Version duplicada en CHANGELOG.")
+    body = re.sub("^## ", "### ", notes, flags=re.M)
+    entry = f"## [{tag}](https://github.com/{REPO}/releases/tag/{tag}) — {date.today()}\n\n{body}"
+    return page, replace(log, "<!-- releases -->", "<!-- releases -->\n\n" + entry)
+
+
+def validate(apk, version, code, notes):
+    sdk = Path(os.getenv('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
+    tools = sdk / 'build-tools/37.0.0'
+    signature = read(str(tools / 'apksigner.bat'), 'verify', '--print-certs', apk)
+    require('certificate SHA-256 digest: ' + CERT in signature, 'Firma distinta de v1.0.')
+    info = read(str(tools / 'aapt.exe'), 'dump', 'badging', apk)
+    require(f"package: name='cl.bovinoapp.rumboaustral' versionCode='{code}' versionName='{version}'" in info,
+            'Paquete o version incorrectos.')
+    with ZipFile(apk) as archive:
+        require(archive.read("assets/release-notes.md").decode("utf8").strip().splitlines() == notes.splitlines(),
+                "El APK no contiene las notas esperadas.")
+
+
+def prepare(version, code, notes, source, apk, dry):
+    page, log = documents(version, notes)
+    source = replace(source, r'versionCode = \d+', f'versionCode = {code}')
+    source = replace(source, r'versionName = "[\d.]+"', f'versionName = "{version}"')
+    if dry:
+        metadata(page, version, 0, "0" * 64)
+        print(f"Simulacion local: v{version}, versionCode {code}, {apk}")
+        print("Pruebas y firma -> commit y tag -> borrador GitHub -> web y SHA-256 -> Latest")
+        print(notes)
+        return
+    originals = {p: p.read_bytes() for p in (GRADLE, ASSET, PAGE, LOG)}
+    try:
+        GRADLE.write_bytes(source.encode())
+        ASSET.write_bytes((notes + "\n").encode())
+        run(str(Path('gradlew.bat').resolve()), ':app:testDebugUnitTest', ':app:assembleRelease', '--console=plain')
+        built = Path('app/build/outputs/apk/release/app-release.apk')
+        validate(built, version, code, notes)
+        apk.parent.mkdir(exist_ok=True)
+        apk.write_bytes(built.read_bytes())
+        digest = sha(apk)
+        page = metadata(page, version, apk.stat().st_size, digest)
+        PAGE.write_bytes(page.encode())
+        LOG.write_bytes(log.encode())
+    except BaseException:
+        for path, content in originals.items():
+            path.write_bytes(content)
+        raise
+    run('git', 'commit', '-m', f'Release Rumbo Austral {version}', '--', *originals)
+
+
+def metadata(page, version, length, digest):
+    size = f'{length / 1e6:.1f}'.replace('.', ',')
+    page = replace(page, r'Versión [\d.]+ · [\d,]+ MB', f'Versión {version} · {size} MB')
+    page = replace(page, r'Huella SHA-256 del APK del [^<]+',
+                   f'Huella SHA-256 del APK del {date.today():%d/%m/%Y}')
+    return replace(page, r'<code>[a-f0-9]{64}</code>', f'<code>{digest}</code>')
+
+
+def release(tag):
+    data = read("gh", "api", f"repos/{REPO}/releases", "--paginate", "--jq",
+                f'.[] | select(.tag_name == "{tag}") | {{draft, assets}}')
+    return json.loads(data) if data else None
+
+
+def draft(tag, apk, notes):
+    opts = ["--repo", REPO]
+    current = release(tag)
+    if current is None:
+        run("gh", "release", "create", tag, apk, *opts, "--verify-tag", "--draft",
+            "--title", f"Rumbo Austral {tag[1:]}", "--notes-file", notes)
+    else:
+        require(current["draft"], "Ya publicado. No se modifica el sitio.")
+        if not current["assets"]:
+            run("gh", "release", "upload", tag, apk, *opts)
+    current = release(tag)
+    require(current and current["draft"] and len(current["assets"]) == 1,
+            "Revisa los adjuntos del borrador.")
+    asset = current["assets"][0]
+    require(asset["name"] == apk.name and asset.get("digest") == "sha256:" + sha(apk),
+            "El APK del borrador no coincide. No se sobrescribe.")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('version')
-    version = parser.parse_args().version
+    parser.add_argument("version")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Validacion local sin escrituras ni red")
+    mode.add_argument("--resume", action="store_true", help="Continuar desde el commit de release")
+    args = parser.parse_args()
+    version = args.version
     require(re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version), 'Usa X.Y.Z')
     tag = 'v' + version
-    notes = Path(f'scripts/release/{tag}.md')
+    path = Path(f'scripts/release/{tag}.md')
+    require(path.is_file(), f'Copia scripts/release/TEMPLATE.md a {path} y completa las notas.')
+    notes = path.read_text('utf-8-sig').strip()
+    apk = Path(f'build/RumboAustral-{tag}.apk')
+    source = GRADLE.read_text('utf-8')
+    old = re.search(r'versionName = "([\d.]+)"', source)[1]
+    code = int(re.search(r'versionCode = (\d+)', source)[1])
+    if not args.resume:
+        require(tuple(map(int, version.split('.'))) > tuple(map(int, old.split('.'))),
+                'La version debe aumentar. Para continuar usa --resume.')
+        code += 1
+        if args.dry_run:
+            return prepare(version, code, notes, source, apk, True)
     require(not read('git', 'status', '--porcelain'), 'Guarda los cambios en Git antes de publicar.')
     require(read('git', 'branch', '--show-current') == 'main', 'Publica desde main.')
     require(read('git', 'remote', 'get-url', 'origin') in
             (f'https://github.com/{REPO}.git', f'git@github.com:{REPO}.git'), 'Revisa origin.')
     run('git', 'fetch', 'origin', '--tags')
     run('git', 'merge-base', '--is-ancestor', 'origin/main', 'HEAD')
-    require(not read('git', 'tag', '--list', tag), 'El tag ya existe.')
+    tagged = read('git', 'tag', '--list', tag)
+    if args.resume:
+        require(old == version and read('git', 'log', '-1', '--format=%s') == f'Release Rumbo Austral {version}',
+                "Se requiere el commit original de release en HEAD.")
+        require(apk.is_file() and f'<code>{sha(apk)}</code>' in PAGE.read_text('utf8'),
+                "Recupera el APK original con la huella del HTML.")
+        validate(apk, version, code, notes)
+        if tagged:
+            require(read("git", "rev-list", "-1", tag) == read("git", "rev-parse", "HEAD"),
+                    "El tag apunta a otro commit.")
+    else:
+        require(not tagged, 'El tag ya existe.')
     run('gh', 'repo', 'view', REPO, '--json', 'viewerPermission')
     run('ssh', '-n', HOST, f'test -f {DEST}/index.html && sudo -n true')
-    source = GRADLE.read_text('utf-8')
-    old = re.search(r'versionName = "([\d.]+)"', source)[1]
-    require(tuple(map(int, version.split('.'))) > tuple(map(int, old.split('.'))) + (0,) * (2-old.count('.')),
-            'La version debe aumentar.')
-    code = int(re.search(r'versionCode = (\d+)', source)[1]) + 1
-    source = replace(source, r'versionCode = \d+', f'versionCode = {code}')
-    source = replace(source, r'versionName = "[\d.]+"', f'versionName = "{version}"')
-    sdk = Path(os.getenv('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
-    tools = sdk / 'build-tools/37.0.0'
-    apk = Path(f'build/RumboAustral-{tag}.apk')
-    original = GRADLE.read_bytes()
-    try:
-        GRADLE.write_bytes(source.encode())
-        run(str(Path('gradlew.bat').resolve()), ':app:testDebugUnitTest', ':app:assembleRelease', '--console=plain')
-        built = Path('app/build/outputs/apk/release/app-release.apk')
-        signature = read(str(tools / 'apksigner.bat'), 'verify', '--print-certs', built)
-        require('certificate SHA-256 digest: ' + CERT in signature, 'Firma distinta de v1.0.')
-        info = read(str(tools / 'aapt.exe'), 'dump', 'badging', built)
-        require(f"package: name='cl.bovinoapp.rumboaustral' versionCode='{code}' versionName='{version}'" in info,
-                'Paquete o version incorrectos.')
-        apk.parent.mkdir(exist_ok=True)
-        apk.write_bytes(built.read_bytes())
-        digest = sha(apk)
-        page = PAGE.read_text('utf-8')
-        size = f'{apk.stat().st_size / 1e6:.1f}'.replace('.', ',')
-        page = replace(page, r'Versión [\d.]+ · [\d,]+ MB', f'Versión {version} · {size} MB')
-        page = replace(page, r'Huella SHA-256 del APK del [^<]+',
-                       f'Huella SHA-256 del APK del {date.today():%d/%m/%Y}')
-        page = replace(page, r'<code>[a-f0-9]{64}</code>', f'<code>{digest}</code>')
-    except BaseException:
-        GRADLE.write_bytes(original)
-        raise
-    PAGE.write_bytes(page.encode())
-    run('git', 'commit', '-m', f'Release Rumbo Austral {version}', '--', GRADLE, PAGE)
-    run('git', 'tag', '-a', tag, '-m', f'Rumbo Austral {version}')
+    if not args.resume:
+        prepare(version, code, notes, source, apk, False)
+    if not tagged:
+        run('git', 'tag', '-a', tag, '-m', f'Rumbo Austral {version}')
     run('git', 'push', '--atomic', 'origin', 'main', f'refs/tags/{tag}')
-    gh = ['gh', 'release']
-    options = ['--repo', REPO]
-    details = ['--notes-file', notes] if notes.exists() else ['--generate-notes']
-    run(*gh, 'create', tag, apk, *options, '--verify-tag', '--draft', '--title',
-        f'Rumbo Austral {version}', *details)
-    remote_hash = read('gh', 'api', f'repos/{REPO}/releases', '--jq',
-                       f'.[] | select(.tag_name == "{tag}") | .assets[0].digest')
-    require(remote_hash == 'sha256:' + digest, 'Revisa el APK del borrador en GitHub.')
+    draft(tag, apk, path)
+    deploy(apk)
+    run('gh', 'release', 'edit', tag, '--repo', REPO, '--draft=false', '--latest')
+    print(sha(apk), URL, f'https://github.com/{REPO}/releases/tag/{tag}')
+
+
+def deploy(apk):
     stage = read('ssh', '-n', HOST, 'mktemp -d /tmp/rumboaustral.XXXXXXXX')
     require(re.fullmatch(r'/tmp/rumboaustral\.[a-zA-Z0-9]+', stage), 'Ruta temporal inesperada.')
     icon = PAGE.with_name('icono.png')
@@ -120,8 +231,6 @@ def main():
         run('curl.exe', '-fsSL', '--retry', '2', URL + name, '-o', check)
         require(sha(check) == sha(file), f'Verifica {URL}{name} antes de publicar el borrador.')
         check.unlink()
-    run(*gh, 'edit', tag, *options, '--draft=false', '--latest')
-    print(digest, URL, f'https://github.com/{REPO}/releases/tag/{tag}')
 
 
 if __name__ == '__main__':

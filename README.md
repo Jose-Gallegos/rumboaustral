@@ -50,4 +50,4 @@ Los puntos, fotos, áreas y recorridos se guardan en el teléfono. Para descarga
 
 Si encuentras un problema o quieres proponer una mejora, [abre un issue en GitHub](https://github.com/Jose-Gallegos/rumboaustral/issues).
 
-Para preparar una nueva versión, consulta la [guía de publicación en GitHub y Ganaderos.cl](web/rumboaustral/README.md).
+Consulta el [historial de cambios](CHANGELOG.md) o la [guía para publicar en GitHub y Ganaderos.cl](RELEASING.md).
