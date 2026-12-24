@@ -67,9 +67,11 @@ git log --oneline origin/main..HEAD
 La publicación exige un árbol limpio. El script incorpora las notas al APK,
 ejecuta las pruebas, compila y valida firma, paquete, versión y notas. Actualiza
 [CHANGELOG.md](CHANGELOG.md) y el HTML, crea el commit y sube rama y tag juntos.
-En GitHub crea un borrador con las notas y el APK. Comprueba su SHA-256 antes de
-instalar los archivos del sitio. Verifica por HTTPS los tres archivos antes de
-marcar el release como Latest. El diálogo de novedades se muestra tras actualizar
+En GitHub crea un borrador con las notas y el adjunto estable `RumboAustral.apk`.
+Comprueba su SHA-256 y marca el release como Latest. Descarga el APK público
+desde GitHub, compara la huella y publica solo el ícono y el HTML en Ganaderos.cl.
+Verifica ambos archivos y la redirección 302 de la URL anterior.
+El diálogo de novedades se muestra tras actualizar
 y aceptar la ubicación. Al cerrarlo queda leído para esa versión.
 
 ## Verificar y recuperar
@@ -77,7 +79,7 @@ y aceptar la ubicación. Al cerrarlo queda leído para esa versión.
 ```powershell
 gh release view v1.2.0
 gh release list --limit 3
-Get-FileHash build/RumboAustral-v1.2.0.apk -Algorithm SHA256
+Get-FileHash build/v1.2.0/RumboAustral.apk -Algorithm SHA256
 git status -sb
 ```
 
@@ -92,7 +94,7 @@ diálogo, una vez cerrado, no reaparece.
   `Release Rumbo Austral 1.2.0`.
 - **Después del commit.** Conserva el commit de publicación en HEAD y el APK en
   `build/`. Evita limpiar el proyecto. Si falta el APK, recupera el adjunto original
-  del borrador con `gh release download v1.2.0 -D build -p RumboAustral-v1.2.0.apk`.
+  con `gh release download v1.2.0 -D build/v1.2.0 -p RumboAustral.apk`.
   Resuelve el problema de conexión o permisos y ejecuta:
 
 ```powershell
@@ -102,7 +104,9 @@ diálogo, una vez cerrado, no reaparece.
 La recuperación vuelve a comprobar la firma y la huella, reutiliza el commit,
 el tag y el borrador si existen, y vuelve a desplegar los mismos archivos.
 Si hay un adjunto incompleto o distinto, detente y revisa el borrador. Nunca
-muevas un tag publicado. Si GitHub ya muestra la versión pública, verifica el
-resultado antes de intervenir. Para restaurar solo el sitio consulta la
+muevas un tag publicado. Si GitHub ya publicó la versión y falta actualizar la
+página, usa también `--resume`. El enlace estable puede entregar el nuevo APK
+mientras el sitio aún muestra la huella anterior. El script exige que Latest
+coincida con la versión que se está recuperando. Para restaurar solo el sitio consulta la
 [guía web](web/rumboaustral/README.md). Una corrección del APK ya publicado
 requiere una versión superior.

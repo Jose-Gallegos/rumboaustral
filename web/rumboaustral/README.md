@@ -1,31 +1,32 @@
-# Página de descarga de Rumbo Austral
+# Descargas de Rumbo Austral
 
-Esta carpeta contiene los archivos fuente de [ganaderos.cl/rumboaustral/](https://ganaderos.cl/rumboaustral/).
-El APK firmado se genera por separado y se sube al servidor junto a la página.
-El enlace relativo `href="RumboAustral.apk"` funciona porque los tres archivos
-quedan en el mismo directorio del sitio, `/var/www/html/rumboaustral/`.
+[Ganaderos.cl](https://ganaderos.cl/rumboaustral/) presenta las novedades,
+la instalación y la huella SHA-256. El botón descarga el adjunto
+[`RumboAustral.apk` de GitHub Releases](https://github.com/Jose-Gallegos/rumboaustral/releases/latest/download/RumboAustral.apk).
+Mantén ese nombre en cada versión. En v1.1.0 se conserva también el adjunto
+con el nombre anterior para mantener los enlaces históricos.
 
-| Origen en el proyecto | Nombre en el sitio |
-| --- | --- |
-| `web/rumboaustral/index.html` | `index.html` |
-| `web/rumboaustral/icono.png` | `icono.png` |
-| `app/build/outputs/apk/release/app-release.apk` | `RumboAustral.apk` |
+## Publicación
 
-## Publicar una versión
+Sigue la [guía de publicación](../../RELEASING.md). El script actualiza los
+datos del APK y las novedades entre los marcadores HTML de `news`. Solo envía
+`icono.png` e `index.html` a `/var/www/html/rumboaustral/` en `bovino-web`.
+La descarga funciona incluso al abrir el HTML localmente con conexión.
 
-Sigue la [guía de publicación](../../RELEASING.md). El script actualiza la versión,
-el tamaño, la fecha, la huella y las novedades entre los marcadores HTML de
-`news`. Conserva esos marcadores al editar la página.
+## Configuración y recuperación de Apache
 
-## Publicación manual del sitio
+El archivo [`.htaccess`](.htaccess) de esta carpeta se instala una vez en el mismo
+directorio del servidor. Requiere `mod_alias` y permiso para directivas de tipo
+`FileInfo`. Si ya hay otras reglas, conserva las existentes al incorporar esta.
+La URL antigua devuelve un 302 hacia GitHub. No subas el APK a Apache.
 
-1. Recupera el APK firmado original de GitHub Releases o de `build/RumboAustral-vX.Y.Z.apk`.
-   Comprueba la firma con `apksigner verify --print-certs` sobre el APK generado.
-2. Actualiza en `index.html` la versión, el tamaño, la fecha y la huella SHA-256.
-   En PowerShell, obtén la huella con `Get-FileHash app/build/outputs/apk/release/app-release.apk -Algorithm SHA256`.
-3. Sube el APK firmado y el ícono con los nombres de la tabla. Publica el HTML al final.
-4. Descarga el [APK público](https://ganaderos.cl/rumboaustral/RumboAustral.apk)
-   desde la página y compara su SHA-256 con la del archivo local y la indicada en la página.
+Para restaurar el sitio, toma la página y el ícono de la versión que coincide con
+Latest, verifica la redirección y publica el HTML al final. Para v1.1.0 usa el
+HTML posterior a la migración a GitHub. Comprueba la cabecera Location y la
+huella de la descarga completa desde PowerShell:
 
-Para probar el botón localmente, copia el APK firmado a `web/rumboaustral/RumboAustral.apk`.
-Git ignora esa copia. Sin ella, el enlace solo funciona en el sitio publicado.
+```powershell
+curl.exe -fsSI https://ganaderos.cl/rumboaustral/RumboAustral.apk
+curl.exe -fsSL https://ganaderos.cl/rumboaustral/RumboAustral.apk -o "$env:TEMP/RumboAustral-check.apk"
+Get-FileHash "$env:TEMP/RumboAustral-check.apk" -Algorithm SHA256
+```

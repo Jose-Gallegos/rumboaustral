@@ -14,6 +14,7 @@ REPO = 'Jose-Gallegos/rumboaustral'
 HOST = 'bovino-web'
 DEST = '/var/www/html/rumboaustral'
 URL = 'https://ganaderos.cl/rumboaustral/'
+DOWNLOAD = f'https://github.com/{REPO}/releases/latest/download/RumboAustral.apk'
 CERT = '806fb846c07e96f4864a50cb384cb8e43b95edddc218c52a140c12f6727ec0a8'
 GRADLE = Path('app/build.gradle.kts')
 PAGE = Path('web/rumboaustral/index.html')
@@ -74,6 +75,7 @@ def render(version, notes):
 def documents(version, notes):
     page = replace(PAGE.read_text("utf8"), r"(?s)<!-- news -->.*?<!-- /news -->",
                    "<!-- news -->\n" + render(version, notes) + "\n<!-- /news -->")
+    require(f'href="{DOWNLOAD}"' in page, "Revisa el enlace de descarga de GitHub.")
     log = LOG.read_text("utf8")
     tag = "v" + version
     require(f"## [{tag}]" not in log, "Version duplicada en CHANGELOG.")
@@ -102,7 +104,7 @@ def prepare(version, code, notes, source, apk, dry):
     if dry:
         metadata(page, version, 0, "0" * 64)
         print(f"Simulacion local: v{version}, versionCode {code}, {apk}")
-        print("Pruebas y firma -> commit y tag -> borrador GitHub -> web y SHA-256 -> Latest")
+        print("Pruebas y firma -> commit y tag -> borrador GitHub -> Latest -> SHA-256 y web")
         print(notes)
         return
     originals = {p: p.read_bytes() for p in (GRADLE, ASSET, PAGE, LOG)}
@@ -112,7 +114,7 @@ def prepare(version, code, notes, source, apk, dry):
         run(str(Path('gradlew.bat').resolve()), ':app:testDebugUnitTest', ':app:assembleRelease', '--console=plain')
         built = Path('app/build/outputs/apk/release/app-release.apk')
         validate(built, version, code, notes)
-        apk.parent.mkdir(exist_ok=True)
+        apk.parent.mkdir(parents=True, exist_ok=True)
         apk.write_bytes(built.read_bytes())
         digest = sha(apk)
         page = metadata(page, version, apk.stat().st_size, digest)
@@ -135,26 +137,38 @@ def metadata(page, version, length, digest):
 
 def release(tag):
     data = read("gh", "api", f"repos/{REPO}/releases", "--paginate", "--jq",
-                f'.[] | select(.tag_name == "{tag}") | {{draft, assets}}')
+                f'.[] | select(.tag_name == "{tag}") | {{draft, prerelease, assets}}')
     return json.loads(data) if data else None
 
 
-def draft(tag, apk, notes):
+def publish_github(tag, apk, notes):
     opts = ["--repo", REPO]
     current = release(tag)
     if current is None:
         run("gh", "release", "create", tag, apk, *opts, "--verify-tag", "--draft",
             "--title", f"Rumbo Austral {tag[1:]}", "--notes-file", notes)
-    else:
-        require(current["draft"], "Ya publicado. No se modifica el sitio.")
-        if not current["assets"]:
-            run("gh", "release", "upload", tag, apk, *opts)
+    elif current["draft"] and not current["assets"]:
+        run("gh", "release", "upload", tag, apk, *opts)
     current = release(tag)
-    require(current and current["draft"] and len(current["assets"]) == 1,
-            "Revisa los adjuntos del borrador.")
-    asset = current["assets"][0]
-    require(asset["name"] == apk.name and asset.get("digest") == "sha256:" + sha(apk),
-            "El APK del borrador no coincide. No se sobrescribe.")
+    assets = [a for a in current["assets"] if a["name"] == apk.name] if current else []
+    require(len(assets) == 1 and not current.get("prerelease"),
+            "Revisa los adjuntos del release.")
+    require(assets[0].get("digest") == "sha256:" + sha(apk),
+            "El APK de GitHub no coincide. No se sobrescribe.")
+    if current["draft"]:
+        run("gh", "release", "edit", tag, *opts, "--draft=false", "--latest")
+    latest = read("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+    require(latest == tag, "Latest apunta a otra version. No se modifica el sitio.")
+    check = apk.with_name("verify-github.apk")
+    run("curl.exe", "-fsSL", "--retry", "2", DOWNLOAD, "-o", check)
+    require(sha(check) == sha(apk), "La descarga publica no coincide. Reintenta con --resume.")
+    check.unlink()
+
+
+def check_redirect():
+    response = read("curl.exe", "-sSI", "-o", os.devnull, "-w",
+                    "%{http_code} %{redirect_url}", URL + "RumboAustral.apk")
+    require(response == "302 " + DOWNLOAD, "Revisa el 302 de Apache en web/rumboaustral/.htaccess.")
 
 
 def main():
@@ -170,7 +184,7 @@ def main():
     path = Path(f'scripts/release/{tag}.md')
     require(path.is_file(), f'Copia scripts/release/TEMPLATE.md a {path} y completa las notas.')
     notes = path.read_text('utf-8-sig').strip()
-    apk = Path(f'build/RumboAustral-{tag}.apk')
+    apk = Path('build') / tag / 'RumboAustral.apk'
     source = GRADLE.read_text('utf-8')
     old = re.search(r'versionName = "([\d.]+)"', source)[1]
     code = int(re.search(r'versionCode = (\d+)', source)[1])
@@ -200,24 +214,25 @@ def main():
         require(not tagged, 'El tag ya existe.')
     run('gh', 'repo', 'view', REPO, '--json', 'viewerPermission')
     run('ssh', '-n', HOST, f'test -f {DEST}/index.html && sudo -n true')
+    check_redirect()
     if not args.resume:
         prepare(version, code, notes, source, apk, False)
     if not tagged:
         run('git', 'tag', '-a', tag, '-m', f'Rumbo Austral {version}')
     run('git', 'push', '--atomic', 'origin', 'main', f'refs/tags/{tag}')
-    draft(tag, apk, path)
-    deploy(apk)
-    run('gh', 'release', 'edit', tag, '--repo', REPO, '--draft=false', '--latest')
+    publish_github(tag, apk, path)
+    deploy()
+    check_redirect()
     print(sha(apk), URL, f'https://github.com/{REPO}/releases/tag/{tag}')
 
 
-def deploy(apk):
+def deploy():
     stage = read('ssh', '-n', HOST, 'mktemp -d /tmp/rumboaustral.XXXXXXXX')
     require(re.fullmatch(r'/tmp/rumboaustral\.[a-zA-Z0-9]+', stage), 'Ruta temporal inesperada.')
     icon = PAGE.with_name('icono.png')
-    run('scp', apk, PAGE, icon, f'{HOST}:{stage}/')
+    run('scp', PAGE, icon, f'{HOST}:{stage}/')
     steps = [f'cd {stage}']
-    files = [(apk, 'RumboAustral.apk'), (icon, icon.name), (PAGE, PAGE.name)]
+    files = [(icon, icon.name), (PAGE, PAGE.name)]
     for file, name in files:
         steps += [f'echo {sha(file)} {file.name} | sha256sum -c -',
                   f'sudo -n install -m 644 {file.name} {DEST}/.{name}.new',
@@ -229,7 +244,7 @@ def deploy(apk):
     for file, name in files:
         check = Path('build') / ('verify-' + name)
         run('curl.exe', '-fsSL', '--retry', '2', URL + name, '-o', check)
-        require(sha(check) == sha(file), f'Verifica {URL}{name} antes de publicar el borrador.')
+        require(sha(check) == sha(file), f'Verifica {URL}{name} y usa --resume.')
         check.unlink()
 
 

@@ -21,7 +21,7 @@ class ReleaseTest(unittest.TestCase):
         self.notes = Path("scripts/release/v99.1.1.md")
         self.notes.parent.mkdir(parents=True)
         self.notes.write_text("## Campo\n- A < B & C", encoding="utf8")
-        self.apk = Path("build/RumboAustral-v99.1.1.apk")
+        self.apk = Path("build/v99.1.1/RumboAustral.apk")
 
     def test_dry_run(self):
         def snapshot():
@@ -47,31 +47,50 @@ class ReleaseTest(unittest.TestCase):
                    "Release Rumbo Austral 99.1.1", "abc", "abc"]
         with patch.object(sys, "argv", ["publish", "99.1.1", "--resume"]), \
                 patch.object(p, "read", side_effect=answers), patch.object(p, "run") as run, \
-                patch.object(p, "validate"), patch.object(p, "draft"), \
+                patch.object(p, "validate"), patch.object(p, "publish_github"), \
+                patch.object(p, "check_redirect"), \
                 patch.object(p, "deploy") as deploy, patch.object(p, "prepare") as prepare:
             p.main()
             prepare.assert_not_called()
-            deploy.assert_called_once_with(self.apk)
+            deploy.assert_called_once_with()
             self.assertFalse(any(c.args[:2] == ("git", "tag") for c in run.call_args_list))
 
     def test_draft_retry(self):
-        self.apk.parent.mkdir()
+        self.apk.parent.mkdir(parents=True)
         self.apk.write_bytes(b"test")
         asset = dict(name=self.apk.name, digest="sha256:" + p.sha(self.apk))
         ready = dict(draft=True, assets=[asset])
+        def download(*args):
+            if args[0] == "curl.exe":
+                args[-1].write_bytes(b"test")
+
         with patch.object(p, "release", side_effect=[dict(draft=True, assets=[]), ready]), \
-                patch.object(p, "run") as run:
-            p.draft("v99.1.1", self.apk, self.notes)
-            self.assertEqual(run.call_args.args[:3], ("gh", "release", "upload"))
-        with patch.object(p, "release", return_value=ready), patch.object(p, "run") as run:
-            p.draft("v99.1.1", self.apk, self.notes)
-            run.assert_not_called()
+                patch.object(p, "read", return_value="v99.1.1"), \
+                patch.object(p, "run", side_effect=download) as run:
+            p.publish_github("v99.1.1", self.apk, self.notes)
+            self.assertEqual(run.call_args_list[0].args[:3], ("gh", "release", "upload"))
+            self.assertIn("--latest", run.call_args_list[1].args)
+        ready["draft"] = False
+        with patch.object(p, "release", return_value=ready), \
+                patch.object(p, "read", return_value="v99.1.1") as read, \
+                patch.object(p, "run", side_effect=download) as run:
+            p.publish_github("v99.1.1", self.apk, self.notes)
+            self.assertEqual(run.call_count, 1)
+            self.assertIn(p.DOWNLOAD, run.call_args.args)
+            read.return_value = "v99.1.2"
+            with self.assertRaises(SystemExit):
+                p.publish_github("v99.1.1", self.apk, self.notes)
+            read.return_value = "v99.1.1"
             self.apk.write_bytes(b"different")
             with self.assertRaises(SystemExit):
-                p.draft("v99.1.1", self.apk, self.notes)
-            ready["draft"] = False
+                p.publish_github("v99.1.1", self.apk, self.notes)
+
+    def test_redirect(self):
+        with patch.object(p, "read", return_value="302 " + p.DOWNLOAD) as read:
+            p.check_redirect()
+            read.return_value = "200"
             with self.assertRaises(SystemExit):
-                p.draft("v99.1.1", self.apk, self.notes)
+                p.check_redirect()
 
     def test_failed_build(self):
         before = (p.GRADLE.read_bytes(), p.ASSET.read_bytes())

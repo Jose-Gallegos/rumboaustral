@@ -1,0 +1,1 @@
+RedirectMatch 302 ^/rumboaustral/RumboAustral\.apk$ https://github.com/Jose-Gallegos/rumboaustral/releases/latest/download/RumboAustral.apk
