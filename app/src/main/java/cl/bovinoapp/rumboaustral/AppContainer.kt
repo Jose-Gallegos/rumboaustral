@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 
 /** Contenedor manual de dependencias: la app es pequena y no justifica un framework de DI. */
 class AppContainer(context: Context) {
-    private val database = AppDatabase.get(context)
+    val database = AppDatabase.get(context)
     val pointsRepository = PointsRepository(database.pointDao())
     val labelsRepository = LabelsRepository(database.labelDao())
     val tracksRepository = TracksRepository(database.trackDao())

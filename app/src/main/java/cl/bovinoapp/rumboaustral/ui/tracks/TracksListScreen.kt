@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cl.bovinoapp.rumboaustral.AppContainer
 import cl.bovinoapp.rumboaustral.data.Track
+import cl.bovinoapp.rumboaustral.data.TrackSource
 import cl.bovinoapp.rumboaustral.location.TrackRecordingState
 import cl.bovinoapp.rumboaustral.share.ShareFiles
 import cl.bovinoapp.rumboaustral.ui.tracksViewModelFactory
@@ -114,6 +115,11 @@ fun TracksListScreen(container: AppContainer, onShowTrackOnMap: () -> Unit) {
                         Text(track.name, style = MaterialTheme.typography.titleMedium)
                         Text(DATE_FORMAT.format(Date(track.startedAt)), style = MaterialTheme.typography.bodySmall)
                         when {
+                            // Una ruta importada no tiene marcas de tiempo reales (son sintéticas, todas
+                            // iguales): mostrar duración/velocidad promedio sería un dato fabricado, no uno
+                            // real (ver docs/areas-georreferenciadas-diseno.md §7, dependencia 4 de Track.source).
+                            track.source == TrackSource.IMPORTED ->
+                                Text("%.1f km (importado)".format(track.distanceMeters / 1000.0))
                             track.endedAt != null -> {
                                 val durationMin = (track.endedAt - track.startedAt) / 60_000.0
                                 Text(

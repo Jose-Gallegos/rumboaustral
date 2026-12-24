@@ -4,12 +4,8 @@ import android.util.Xml
 import cl.bovinoapp.rumboaustral.data.LabelKind
 import cl.bovinoapp.rumboaustral.data.LabelRef
 import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserException
 import java.io.ByteArrayInputStream
-import java.io.IOException
 import java.io.InputStream
-import java.util.zip.ZipException
-import java.util.zip.ZipInputStream
 
 /**
  * Entrada cruda leida de un archivo, antes de validar. Si [problem] no es nulo la entrada
@@ -32,53 +28,11 @@ class ImportFormatException(message: String) : Exception(message)
 
 /** Lee puntos (waypoints / placemarks) desde GPX, KML o KMZ. El formato se detecta por contenido. */
 object PointFileParser {
-    const val MAX_FILE_BYTES = 20 * 1024 * 1024
     const val MAX_ENTRIES = 5_000
 
     fun parse(input: InputStream): ParsedFile {
-        val bytes = readLimited(input)
-        val xml = if (isZip(bytes)) extractKml(bytes) else bytes
-        return try {
-            parseXml(xml)
-        } catch (e: XmlPullParserException) {
-            throw ImportFormatException("El archivo no es un XML válido")
-        } catch (e: IOException) {
-            throw ImportFormatException("No se pudo leer el archivo")
-        }
-    }
-
-    private fun isZip(b: ByteArray) = b.size >= 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
-
-    private fun readLimited(input: InputStream, limit: Int = MAX_FILE_BYTES): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            total += n
-            if (total > limit) throw ImportFormatException("El archivo supera el máximo de 20 MB")
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
-    }
-
-    private fun extractKml(zip: ByteArray): ByteArray {
-        var fallback: ByteArray? = null
-        try {
-            ZipInputStream(ByteArrayInputStream(zip)).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (entry.isDirectory || !entry.name.endsWith(".kml", ignoreCase = true)) continue
-                    val data = readLimited(zis)
-                    if (entry.name.substringAfterLast('/').equals("doc.kml", ignoreCase = true)) return data
-                    if (fallback == null) fallback = data
-                }
-            }
-        } catch (e: ZipException) {
-            throw ImportFormatException("El archivo KMZ está dañado")
-        }
-        return fallback ?: throw ImportFormatException("El KMZ no contiene ningún archivo KML")
+        val xml = KmlArchive.readAsKmlOrRaw(input)
+        return KmlArchive.wrapXmlErrors { parseXml(xml) }
     }
 
     private fun parseXml(bytes: ByteArray): ParsedFile {

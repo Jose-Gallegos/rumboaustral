@@ -3,6 +3,7 @@ package cl.bovinoapp.rumboaustral.data
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -14,7 +15,10 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE id = :id")
     suspend fun getById(id: Long): Track?
 
-    @Query("SELECT * FROM tracks WHERE endedAt IS NULL")
+    // Solo RECORDED: una ruta IMPORTED se crea siempre con endedAt ya fijado (ver
+    // docs/areas-georreferenciadas-diseno.md §7, dependencia 1 de Track.source), pero el filtro
+    // es una defensa explícita además de eso, para que nunca se la trate como una grabación cortada.
+    @Query("SELECT * FROM tracks WHERE endedAt IS NULL AND source = 'RECORDED'")
     suspend fun getUnfinished(): List<Track>
 
     @Insert
@@ -31,6 +35,14 @@ interface TrackDao {
 
     @Insert
     suspend fun insertTrackPoints(points: List<TrackPoint>)
+
+    /** Inserta un `Track` nuevo junto con sus puntos en una sola transacción (ver `TracksRepository.importLine`). */
+    @Transaction
+    suspend fun insertTrackWithPoints(track: Track, points: List<TrackPoint>): Long {
+        val trackId = insertTrack(track)
+        if (points.isNotEmpty()) insertTrackPoints(points.map { it.copy(trackId = trackId) })
+        return trackId
+    }
 
     @Query("SELECT * FROM track_points WHERE trackId = :trackId ORDER BY sequence ASC")
     suspend fun getTrackPoints(trackId: Long): List<TrackPoint>

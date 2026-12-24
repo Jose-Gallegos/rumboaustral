@@ -8,6 +8,7 @@ import androidx.compose.material3.TextButton
 import cl.bovinoapp.rumboaustral.data.Point
 import cl.bovinoapp.rumboaustral.data.Track
 import cl.bovinoapp.rumboaustral.data.TrackPoint
+import cl.bovinoapp.rumboaustral.data.TrackSource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -195,16 +196,24 @@ private suspend fun probeCrosshair(view: MapView, radiusPx: Float): CrosshairTar
 /** Punto de un recorrido guardado bajo la cruz: su recorrido y la posición del punto dentro de él. */
 private data class TrackCrosshairTarget(val trackId: Long, val index: Int)
 
-/** Estadísticas del recorrido hasta el punto bajo la cruz (y lo que falta hasta el final). */
+/**
+ * Estadísticas del recorrido hasta el punto bajo la cruz (y lo que falta hasta el final).
+ * [elapsedMs]/[remainingMs]/[speedKmh] son null para una ruta `IMPORTED` (ver [TrackSource]): sus
+ * `timestampMillis` son sintéticos (todos iguales), así que tiempo transcurrido/restante y
+ * velocidad local saldrían en 0 en vez de vacíos, que se leería como un dato real que no lo es —
+ * ver docs/areas-georreferenciadas-diseno.md §7, dependencia 4 de `Track.source`. Solo queda lo que
+ * sigue siendo válido sin tiempos reales: distancia recorrida y restante, por geometría.
+ */
 private data class TrackPointStats(
     val trackName: String,
     val distanceSoFar: Double,
-    val elapsedMs: Long,
-    /** null si la ventana de puntos alrededor de la cruz no tiene ningún tramo real (todo cortes de GPS): no
-     * hay datos suficientes para una velocidad local, y usar el promedio del recorrido sería engañoso. */
+    val elapsedMs: Long?,
+    /** null también cuando la ventana de puntos alrededor de la cruz no tiene ningún tramo real (todo cortes
+     * de GPS): no hay datos suficientes para una velocidad local, y usar el promedio del recorrido sería
+     * engañoso. */
     val speedKmh: Double?,
     val remainingDistance: Double,
-    val remainingMs: Long
+    val remainingMs: Long?
 )
 
 /**
@@ -305,10 +314,19 @@ private fun computeTrackPointStats(
     movingTimeMs: LongArray,
     index: Int
 ): TrackPointStats {
+    val distanceSoFar = cumulative[index]
+    // Contra el total recalculado (cumulative.last()), no contra track.distanceMeters: un recorrido grabado
+    // antes de este descuento de huecos puede tener guardado en la base un total mayor (con el salto fantasma
+    // incluido), y comparar contra ese valor dejaría "falta X" en el último punto del recorrido.
+    val remainingDistance = (cumulative.last() - distanceSoFar).coerceAtLeast(0.0)
+    // Una ruta IMPORTED no tiene marcas de tiempo reales (son sintéticas, todas iguales): tiempo
+    // transcurrido/restante y velocidad local no tienen sentido para ella y se dejan en null (§7 del diseño).
+    if (track.source == TrackSource.IMPORTED) {
+        return TrackPointStats(track.name, distanceSoFar, null, null, remainingDistance, null)
+    }
     // Misma referencia que totalDurationMs (track.startedAt), no el primer fix de GPS: si este tardó en
     // llegar, descontarlo de ambos lados deja igual el tiempo que falta en el último punto.
     val elapsedMs = (points[index].timestampMillis - track.startedAt).coerceAtLeast(0)
-    val distanceSoFar = cumulative[index]
     val windowStart = maxOf(0, index - 2)
     val windowEnd = minOf(points.lastIndex, index + 2)
     val windowDistance = cumulative[windowEnd] - cumulative[windowStart]
@@ -321,10 +339,6 @@ private fun computeTrackPointStats(
     val speedKmh = if (windowTimeMs > 0) (windowDistance / 1000.0) / (windowTimeMs / 3_600_000.0) else null
     val totalDurationMs = (track.endedAt ?: points.last().timestampMillis) - track.startedAt
     val remainingMs = (totalDurationMs - elapsedMs).coerceAtLeast(0)
-    // Contra el total recalculado (cumulative.last()), no contra track.distanceMeters: un recorrido grabado
-    // antes de este descuento de huecos puede tener guardado en la base un total mayor (con el salto fantasma
-    // incluido), y comparar contra ese valor dejaría "falta X" en el último punto del recorrido.
-    val remainingDistance = (cumulative.last() - distanceSoFar).coerceAtLeast(0.0)
     return TrackPointStats(track.name, distanceSoFar, elapsedMs, speedKmh, remainingDistance, remainingMs)
 }
 
@@ -1497,12 +1511,16 @@ fun MapScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "${formatDistance(stats.distanceSoFar)} · ${formatDuration(stats.elapsedMs)} · " +
-                                    (stats.speedKmh?.let { "%.1f km/h".format(it) } ?: "-- km/h"),
+                                stats.elapsedMs?.let { elapsed ->
+                                    "${formatDistance(stats.distanceSoFar)} · ${formatDuration(elapsed)} · " +
+                                        (stats.speedKmh?.let { "%.1f km/h".format(it) } ?: "-- km/h")
+                                } ?: formatDistance(stats.distanceSoFar),
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                "Faltan ${formatDistance(stats.remainingDistance)} · ${formatDuration(stats.remainingMs)}",
+                                stats.remainingMs?.let { remaining ->
+                                    "Faltan ${formatDistance(stats.remainingDistance)} · ${formatDuration(remaining)}"
+                                } ?: "Faltan ${formatDistance(stats.remainingDistance)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

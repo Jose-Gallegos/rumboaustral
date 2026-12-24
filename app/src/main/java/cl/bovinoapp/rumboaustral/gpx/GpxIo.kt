@@ -6,6 +6,7 @@ import cl.bovinoapp.rumboaustral.data.LabelKind
 import cl.bovinoapp.rumboaustral.data.Point
 import cl.bovinoapp.rumboaustral.data.Track
 import cl.bovinoapp.rumboaustral.data.TrackPoint
+import cl.bovinoapp.rumboaustral.data.TrackSource
 import cl.bovinoapp.rumboaustral.data.labelIdFor
 import java.io.OutputStream
 import java.io.StringWriter
@@ -80,7 +81,12 @@ object GpxIo {
         timeZone = TimeZone.getTimeZone("UTC")
     }
 
-    /** Exporta un recorrido grabado como un único `<trk>` con sus puntos en orden. */
+    /**
+     * Exporta un recorrido como un único `<trk>` con sus puntos en orden. Para una ruta `IMPORTED`
+     * (ver [TrackSource]) se omite `<time>` en cada `trkpt`: su `timestampMillis` es sintético (el
+     * instante de la importación, no una marca real), y GPX permite que `<time>` sea opcional —
+     * exportarlo haría pasar esa hora fabricada por una grabación real ante otra app (§7 del diseño).
+     */
     fun exportTrack(track: Track, points: List<TrackPoint>, out: OutputStream) {
         val writer = StringWriter()
         val serializer = Xml.newSerializer()
@@ -100,9 +106,11 @@ object GpxIo {
             serializer.startTag(null, "trkpt")
             serializer.attribute(null, "lat", point.latitude.toString())
             serializer.attribute(null, "lon", point.longitude.toString())
-            serializer.startTag(null, "time")
-            serializer.text(ISO_UTC.format(Date(point.timestampMillis)))
-            serializer.endTag(null, "time")
+            if (track.source == TrackSource.RECORDED) {
+                serializer.startTag(null, "time")
+                serializer.text(ISO_UTC.format(Date(point.timestampMillis)))
+                serializer.endTag(null, "time")
+            }
             serializer.endTag(null, "trkpt")
         }
         serializer.endTag(null, "trkseg")

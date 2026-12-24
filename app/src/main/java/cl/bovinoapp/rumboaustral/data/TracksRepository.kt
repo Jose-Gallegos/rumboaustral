@@ -64,6 +64,33 @@ class TracksRepository(private val dao: TrackDao) {
         }
     }
 
+    /**
+     * Guarda una línea importada de un KML/KMZ (ver §7 del diseño) como un `Track` con
+     * `source = IMPORTED`: se crea ya con `endedAt` fijado (dependencia 1 de `Track.source`, para
+     * que [getUnfinished] nunca la trate como una grabación cortada) y todos sus puntos usan el
+     * mismo `timestampMillis` sintético, el instante de la importación (dependencia 2: la columna
+     * es `NOT NULL` pero no hay marcas de tiempo reales para una línea). La distancia es la suma
+     * simple de [distanceMeters] entre vértices consecutivos, sin lógica de huecos de GPS (no
+     * aplica a una línea sin tiempos reales); `avgSpeedKmh` queda en 0.0 y no se muestra en la UI
+     * para este origen (ver `MapScreen.computeTrackPointStats` y `GpxIo.exportTrack`).
+     */
+    suspend fun importLine(name: String, points: List<Pair<Double, Double>>): Long {
+        require(points.size >= 2) { "Una línea necesita al menos 2 puntos" }
+        val now = System.currentTimeMillis()
+        var distance = 0.0
+        for (i in 1 until points.size) {
+            val (lat1, lon1) = points[i - 1]
+            val (lat2, lon2) = points[i]
+            distance += distanceMeters(lat1, lon1, lat2, lon2)
+        }
+        return dao.insertTrackWithPoints(
+            Track(name = name, startedAt = now, endedAt = now, distanceMeters = distance, avgSpeedKmh = 0.0, source = TrackSource.IMPORTED),
+            points.mapIndexed { index, (lat, lon) ->
+                TrackPoint(trackId = 0, latitude = lat, longitude = lon, timestampMillis = now, sequence = index)
+            }
+        )
+    }
+
     private suspend fun close(track: Track, endedAt: Long) {
         val trackId = track.id
         val points = dao.getTrackPoints(trackId)

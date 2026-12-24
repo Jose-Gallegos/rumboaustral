@@ -49,5 +49,5 @@ fun tracksViewModelFactory(container: AppContainer) = viewModelFactory {
 }
 
 fun areasViewModelFactory(container: AppContainer) = viewModelFactory {
-    initializer { AreasViewModel(container.areasRepository, container.labelsRepository) }
+    initializer { AreasViewModel(container.database, container.areasRepository, container.labelsRepository, container.tracksRepository) }
 }

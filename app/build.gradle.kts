@@ -106,6 +106,10 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.jts.core)
     testImplementation(libs.junit)
+    // Implementación de XmlPullParser para JVM puro (sin Robolectric): permite probar AreaFileParser
+    // en un test unitario normal, sin depender de android.util.Xml (no mockeado fuera del dispositivo).
+    testImplementation("xmlpull:xmlpull:1.1.3.4d_b4_min")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

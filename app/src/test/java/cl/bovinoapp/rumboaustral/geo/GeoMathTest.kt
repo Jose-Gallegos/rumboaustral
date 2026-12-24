@@ -411,6 +411,38 @@ class GeoMathTest {
         assertEquals(0.0, overlapAreaSqMeters(paddock, listOf(exclusion)), 1e-6)
     }
 
+    @Test
+    fun ringsEquivalentIgnoraSentidoYVerticeInicial() {
+        val square = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.01)
+        val reversed = square.reversed()
+        val rotated = square.drop(2) + square.take(2)
+        assertTrue(ringsEquivalent(square, reversed))
+        assertTrue(ringsEquivalent(square, rotated))
+        assertTrue(ringsEquivalent(square, reversed.drop(1) + reversed.take(1)))
+    }
+
+    @Test
+    fun ringsEquivalentIgnoraElVerticeDeCierreRepetido() {
+        val square = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.01)
+        val closed = square + square.first()
+        assertTrue(ringsEquivalent(square, closed))
+    }
+
+    @Test
+    fun ringsEquivalentDistinguePoligonosDistintos() {
+        val square = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.01)
+        val movido = squareRing(lat0 = -53.1, lon0 = -70.5, sideDegrees = 0.01)
+        assertFalse(ringsEquivalent(square, movido))
+    }
+
+    @Test
+    fun ringsEquivalentToleraUnPequenoJitter() {
+        val square = squareRing(lat0 = -53.0, lon0 = -70.5, sideDegrees = 0.01)
+        // ~0.5 m de corrimiento en longitud: dentro de una tolerancia tipica de redigitalizacion.
+        val jitter = square.map { (lat, lon) -> lat to lon + 0.0000045 }
+        assertTrue(ringsEquivalent(square, jitter, toleranceMeters = 2.0))
+    }
+
     private fun squareRing(lat0: Double, lon0: Double, sideDegrees: Double): List<Pair<Double, Double>> =
         rectRing(lat0, lon0, sideDegrees, sideDegrees)
 

@@ -1,5 +1,9 @@
 package cl.bovinoapp.rumboaustral.ui.areas
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -29,10 +34,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cl.bovinoapp.rumboaustral.AppContainer
@@ -66,6 +75,49 @@ fun AreasListScreen(container: AppContainer) {
     var areaToDelete by remember { mutableStateOf<Area?>(null) }
 
     val groups = remember(items, zoneLabels) { groupAreaListItems(items, zoneLabels) }
+
+    val context = LocalContext.current
+    val pendingImport by viewModel.pendingImport.collectAsState()
+    val importPreview by viewModel.importPreview.collectAsState()
+    val importing by viewModel.importing.collectAsState()
+    val saving by viewModel.saving.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val resolver = context.contentResolver
+            val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: uri.lastPathSegment ?: "archivo"
+            viewModel.loadAreaImport(fileName) { resolver.openInputStream(uri) }
+        }
+    }
+    pendingImport?.let { pending ->
+        AreaCollectionsDialog(
+            pending = pending,
+            busy = importing,
+            onConfirm = viewModel::confirmCollections,
+            onDismiss = viewModel::dismissPendingImport
+        )
+    }
+    importPreview?.let { preview ->
+        AreaImportPreviewDialog(
+            preview = preview,
+            saving = saving,
+            onToggleArea = viewModel::toggleImportArea,
+            onToggleLine = viewModel::toggleImportLine,
+            onSetKind = viewModel::setImportKind,
+            onSetKeepExisting = viewModel::setKeepExisting,
+            onConfirm = viewModel::confirmAreaImport,
+            onDismiss = viewModel::dismissAreaImportPreview
+        )
+    }
 
     areaToDelete?.let { area ->
         AlertDialog(
@@ -95,16 +147,26 @@ fun AreasListScreen(container: AppContainer) {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Áreas") }) }
+        topBar = { TopAppBar(title = { Text("Áreas") }) },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        if (items.isEmpty()) {
-            Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp)) {
-                Text("Todavía no creaste ningún área. Usa el botón de dibujar en el mapa para empezar.")
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            OutlinedButton(
+                onClick = { filePicker.launch(arrayOf("*/*")) },
+                enabled = !importing && !saving,
+                modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp)
+            ) {
+                Icon(Icons.Filled.FileOpen, contentDescription = null)
+                Text(if (importing) "Procesando…" else "Importar archivo", modifier = Modifier.padding(start = 8.dp))
             }
-            return@Scaffold
-        }
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
-            groups.forEach { group ->
+            if (items.isEmpty()) {
+                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                    Text("Todavía no creaste ningún área. Usa el botón de dibujar en el mapa o importa un archivo para empezar.")
+                }
+                return@Scaffold
+            }
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                groups.forEach { group ->
                 item(key = "header-${group.zoneLabelId}") {
                     // El color de la Zona distingue dos colecciones homónimas (mismo nombre,
                     // distinto id) también acá, no solo al agrupar.
@@ -156,6 +218,7 @@ fun AreasListScreen(container: AppContainer) {
                 }
             }
         }
+    }
     }
 }
 

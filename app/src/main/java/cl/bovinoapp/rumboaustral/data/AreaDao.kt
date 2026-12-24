@@ -101,4 +101,33 @@ interface AreaDao {
         insertVertices(ring.mapIndexed { index, (lat, lon) -> AreaVertex(areaId = areaId, sequence = index, latitude = lat, longitude = lon) })
         touchGeometryUpdatedAt(areaId, System.currentTimeMillis())
     }
+
+    /**
+     * Aplica de una vez la reconciliación de una importación KML/KMZ (ver
+     * docs/areas-georreferenciadas-diseno.md §7): crea las áreas nuevas y reemplaza tipo y
+     * geometría de las que se marcaron como "posible actualización". Un área que ya no existe
+     * (borrada mientras se revisaba la vista previa) se omite en vez de fallar toda la importación.
+     */
+    @Transaction
+    suspend fun importReconciled(
+        creates: List<Pair<Area, List<Pair<Double, Double>>>>,
+        updates: List<Triple<Long, AreaKind, List<Pair<Double, Double>>>>
+    ) {
+        for ((area, ring) in creates) insertWithVertices(area, ring)
+        for ((id, kind, ring) in updates) {
+            val current = getById(id) ?: continue
+            updateDetails(
+                id = id,
+                name = current.name,
+                description = current.description,
+                kind = kind,
+                zoneLabelId = current.zoneLabelId,
+                strokeColor = current.strokeColor,
+                fillColor = current.fillColor,
+                fillOpacity = current.fillOpacity,
+                updatedAt = System.currentTimeMillis()
+            )
+            replaceVertices(id, ring)
+        }
+    }
 }

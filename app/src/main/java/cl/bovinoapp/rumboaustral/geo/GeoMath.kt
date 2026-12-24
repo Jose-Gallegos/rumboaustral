@@ -449,6 +449,64 @@ private fun jtsGeometryAreaSqMeters(geometry: Geometry, refLat: Double, refLon: 
  * §9bis). Aplica [MIN_OVERLAP_AREA_SQ_METERS] como umbral final, para no restar por una simple
  * tangencia entre bordes o por imprecision de punto flotante.
  */
+/**
+ * Superficie con signo de un anillo abierto (lat, lon) en un plano local (formula del "shoelace"):
+ * positiva si el anillo va antihorario, negativa si horario. Sirve solo para decidir el sentido de
+ * recorrido al normalizar un poligono para comparacion (ver [normalizeRingForComparison]), no para
+ * medir superficie real (para eso, [polygonAreaSqMeters]).
+ */
+private fun signedAreaLocal(local: List<Pair<Double, Double>>): Double {
+    var sum = 0.0
+    val n = local.size
+    for (i in 0 until n) {
+        val (x1, y1) = local[i]
+        val (x2, y2) = local[(i + 1) % n]
+        sum += x1 * y2 - x2 * y1
+    }
+    return sum / 2.0
+}
+
+/**
+ * Normaliza un anillo abierto (lat, lon) para comparar dos poligonos que podrian describir la
+ * misma forma con distinta convencion — ver §7 del diseno ("comparar geometria requiere
+ * normalizar antes de comparar"): quita el vertice de cierre si viene repetido al final, fija el
+ * sentido de recorrido (siempre antihorario, usando [signedAreaLocal] sobre un plano local) y rota
+ * la lista para que empiece en el vertice canonico (el de menor (latitud, longitud)). El resultado
+ * no es el anillo "real" para persistir ni medir, solo una forma canonica para [ringsEquivalent].
+ */
+fun normalizeRingForComparison(ring: List<Pair<Double, Double>>): List<Pair<Double, Double>> {
+    if (ring.size < 3) return ring
+    // Vertice de cierre repetido al final (como lo exige KML): se descarta para volver al anillo
+    // abierto que usa esta app.
+    val open = if (ring.size > 3 && ring.first() == ring.last()) ring.dropLast(1) else ring
+    if (open.size < 3) return open
+    val local = toLocalMetersPlane(open)
+    val clockwise = signedAreaLocal(local) < 0.0
+    val oriented = if (clockwise) open.reversed() else open
+    var startIndex = 0
+    for (i in 1 until oriented.size) {
+        val (lat, lon) = oriented[i]
+        val (bestLat, bestLon) = oriented[startIndex]
+        if (lat < bestLat || (lat == bestLat && lon < bestLon)) startIndex = i
+    }
+    return oriented.subList(startIndex, oriented.size) + oriented.subList(0, startIndex)
+}
+
+/**
+ * True si [a] y [b] son el mismo poligono dentro de [toleranceMeters] por vertice, sin importar el
+ * sentido de recorrido ni el vertice por el que empiecen (ver [normalizeRingForComparison]). Dos
+ * anillos con distinta cantidad de vertices nunca son el mismo poligono para esta comparacion
+ * (no intenta "simplificar" uno para que calce con el otro).
+ */
+fun ringsEquivalent(a: List<Pair<Double, Double>>, b: List<Pair<Double, Double>>, toleranceMeters: Double = 1.0): Boolean {
+    val na = normalizeRingForComparison(a)
+    val nb = normalizeRingForComparison(b)
+    if (na.size != nb.size) return false
+    return na.indices.all { i ->
+        distanceMeters(na[i].first, na[i].second, nb[i].first, nb[i].second) <= toleranceMeters
+    }
+}
+
 fun overlapAreaSqMeters(
     paddockRing: List<Pair<Double, Double>>,
     exclusionRings: List<List<Pair<Double, Double>>>
