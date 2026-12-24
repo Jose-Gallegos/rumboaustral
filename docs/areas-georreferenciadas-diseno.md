@@ -364,10 +364,20 @@ ni al abrir la lista de áreas:
 - **Fuera del hilo principal**: igual que `MapViewModel.markers` ya hace hoy con
   `flowOn(Dispatchers.Default)` para recalcular marcadores, el cálculo de superficie útil se
   resuelve en un `StateFlow` derivado con el mismo patrón, no en el hilo de UI.
-- **Invalidación por reactividad, no por caché manual**: al apoyarse en `Flow` de Room
-  (como ya hace `MapViewModel`), cualquier cambio en `areas`/`area_vertices` reemite
-  automáticamente y dispara el recálculo — evita mantener una caché propia con su propia
-  lógica de invalidación, que sería una fuente de bugs de sincronización.
+- **Invalidación por reactividad, con una caché manual acotada a la firma de geometría —
+  corregido tras implementar:** la idea original era apoyarse solo en `Flow` de Room (como ya
+  hace `MapViewModel`) y evitar una caché propia. En la práctica, eso recalculaba las
+  intersecciones JTS de **todas** las áreas en cada emisión, incluida una que solo cambia
+  `visible`, nombre o estilo (sin tocar ninguna superficie). Se agregó
+  [AreaMetricsCache.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/ui/areas/AreaMetricsCache.kt):
+  una caché mantenida por `AreasViewModel.items` (un único colector secuencial, no pensada para
+  llamadas concurrentes) que compara una firma por área — `(id, kind, zoneLabelId,
+  geometryUpdatedAt)`, ordenada por `id` para que reordenar la lista no cuente como cambio — y
+  solo si la firma cambió vuelve a invocar `computeUsefulAreas`; si no, sirve el resultado
+  anterior. Sigue disparándose por la reactividad de Room (un cambio real de geometría sí
+  reemite y sí invalida la caché); lo que cambió es que ya no se acepta recalcular todo en cada
+  emisión solo para evitar escribir esa lógica de invalidación. Probado en
+  `AreaMetricsCacheTest.kt`.
 
 ## 10. Riesgos técnicos
 
@@ -592,3 +602,15 @@ tests), que no toca nada más del proyecto.
     recién ahí consume la solicitud.
   - `AreasListScreen`/`AppNavHost`: nuevo parámetro `onShowAreaOnMap`, cableado igual que
     `onShowTrackOnMap` ya cablea `TracksListScreen`.
+
+## 16. §9bis revisado contra el código (corrección de documentación)
+
+El documento decía "evita mantener una caché propia con su propia lógica de invalidación", pero
+`AreasViewModel.items` sí mantiene una (`AreaMetricsCache.kt`): apoyarse solo en la reactividad de
+Room recalculaba las intersecciones JTS de todas las áreas en cada emisión, incluida una que solo
+cambia `visible`, nombre o estilo. §9bis quedó corregido para describir la caché realmente
+agregada (firma por área `(id, kind, zoneLabelId, geometryUpdatedAt)`, invalidada cuando esa firma
+cambia, cubierta por `AreaMetricsCacheTest.kt`) en vez de decir que no hace falta ninguna. El
+prefiltro por bounding box (dentro de `overlapAreaSqMeters` en `GeoMath.kt`, no en `UsefulArea.kt`)
+y el cálculo fuera del hilo principal (`AreasViewModel.items` con `flowOn(Dispatchers.Default)`),
+los otros dos puntos de §9bis, sí coinciden con lo documentado.
