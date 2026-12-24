@@ -38,12 +38,13 @@ para quienes recorren el campo.
 
 La app no está publicada en Google Play; se instala el APK directamente en el teléfono.
 
-1. Descarga el último APK desde la sección [Releases](https://github.com/Jose-Gallegos/rumboaustral/releases) de este repositorio
-   (si todavía no hay ninguno publicado, pídele a quien administra el proyecto que genere uno).
+1. Descarga el APK desde [Rumbo Austral en Ganaderos.cl](https://ganaderos.cl/rumboaustral/).
 2. En el teléfono, permite instalar aplicaciones de "orígenes desconocidos" si Android lo pide.
 3. Abre el archivo `.apk` descargado para instalarlo.
 
 Requiere Android 8.0 (Oreo) o superior.
+
+Para publicar una nueva versión, consulta la [guía de publicación del sitio y del APK](web/rumboaustral/README.md).
 
 ## Permisos que pide y para qué
 
