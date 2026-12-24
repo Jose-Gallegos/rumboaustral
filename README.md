@@ -4,58 +4,50 @@
 
 <h1 align="center">Rumbo Austral</h1>
 
-<p align="center">
-  Navegación y gestión de campo para la Patagonia, sin depender de señal.
-</p>
+Mantén a mano los mapas de tu campo, mide potreros y registra tus recorridos en la Patagonia, incluso sin señal.
 
-## Qué es
+[![Última versión](https://img.shields.io/github/v/release/Jose-Gallegos/rumboaustral?label=versi%C3%B3n)](https://github.com/Jose-Gallegos/rumboaustral/releases/latest)
+[![Descargas en GitHub](https://img.shields.io/github/downloads/Jose-Gallegos/rumboaustral/total?label=descargas%20en%20GitHub)](https://github.com/Jose-Gallegos/rumboaustral/releases)
+![Android 8.0 o superior](https://img.shields.io/badge/Android-8.0%2B-176854)
 
-Rumbo Austral es una app Android pensada para trabajar en terreno: marcar y encontrar
-aguadas, esquineros, cercos, animales y cualquier punto del campo; navegar hacia ellos con
-una brújula simple; y llevar registro de los recorridos, todo funcionando con mapas
-descargados de antemano para las zonas sin cobertura.
+**[Descargar Rumbo Austral para Android](https://ganaderos.cl/rumboaustral/)** · [Ver las novedades de la última versión](https://github.com/Jose-Gallegos/rumboaustral/releases/latest)
 
-No está pensada como una app genérica de mapas, sino como una herramienta de trabajo diario
-para quienes recorren el campo.
+## Antes de salir a terreno
 
-## Qué permite hacer
+1. **Instala la app.** Abre la página de descarga en tu teléfono y toca **Descargar APK**. Abre el archivo y, si Android lo solicita, permite la instalación desde esa fuente. Puedes desactivar ese permiso al terminar.
+2. **Descarga el mapa.** Con conexión a internet, elige la zona y el nivel de detalle que necesitas. Así podrás consultar el mapa satelital sin datos móviles.
+3. **Comprueba tu ubicación.** Abre el mapa y verifica que el GPS muestre tu posición antes de iniciar un recorrido.
 
-- **Puntos (waypoints)**: crear un punto tocando el mapa o parado en el lugar, con nombre,
-  notas y una foto de referencia (se guarda liviana, sin ocupar espacio de más).
-- **Etiquetas**: clasificar los puntos por tipo, estado y zona, con colores propios, para
-  encontrarlos y filtrarlos rápido en el mapa o en la lista.
-- **Navegación**: flecha de rumbo hacia cualquier punto guardado, con distancia y estado del
-  GPS a la vista.
-- **Medición**: distancia entre tu ubicación (o cualquier punto) y la cruz central del mapa.
-- **Recorridos**: grabar el camino que hiciste (distancia, duración, velocidad promedio),
-  incluso con la pantalla apagada o la app en segundo plano.
-- **Mapas sin conexión**: descargar de antemano el área y el nivel de detalle que necesites,
-  para seguir viendo el mapa satelital sin datos móviles.
-- **Compartir e importar**: enviar un punto o un recorrido como archivo GPX (por WhatsApp,
-  correo, etc.), e importar puntos desde un GPX de otra app o de otra persona.
+Para **actualizar** la app, instala el nuevo APK sobre la versión anterior sin desinstalarla. También puedes descargarlo desde [GitHub Releases](https://github.com/Jose-Gallegos/rumboaustral/releases/latest).
 
-## Instalación
+## Áreas y potreros
 
-La app no está publicada en Google Play; se instala el APK directamente en el teléfono.
+- Dibuja y edita los límites de cada potrero en el mapa. Organiza los potreros por zona y muestra solo los que te interesen.
+- Consulta la superficie en hectáreas. Si marcas una laguna como área de exclusión, se descuenta solo la parte que cae dentro del potrero.
+- Importa y exporta áreas y líneas en **KML o KMZ**. Puedes abrir un archivo desde otra aplicación y revisar los cambios antes de guardarlos.
 
-1. Descarga el APK desde [Rumbo Austral en Ganaderos.cl](https://ganaderos.cl/rumboaustral/).
-2. En el teléfono, permite instalar aplicaciones de "orígenes desconocidos" si Android lo pide.
-3. Abre el archivo `.apk` descargado para instalarlo.
+## Puntos y navegación
 
-Requiere Android 8.0 (Oreo) o superior.
+- **Marca lugares de referencia.** Guarda una aguada, un esquinero o un animal en tu ubicación actual o tocando el mapa. Agrega un nombre, notas y una foto.
+- **Encuentra tus puntos.** Usa etiquetas de colores para filtrar por tipo, estado o zona.
+- **Navega hasta un destino.** Selecciona un punto, escribe las coordenadas o escanea un código QR. La brújula indica el rumbo y la distancia.
+- **Mide distancias.** Desplaza la cruz central del mapa para medir desde tu ubicación o desde otro punto.
 
-Para publicar una nueva versión, consulta la [guía de publicación del sitio y del APK](web/rumboaustral/README.md).
+## Recorridos
 
-## Permisos que pide y para qué
+Sigue tu recorrido en el mapa mientras avanzas. La pantalla permanece encendida mientras la app está en primer plano. Si bloqueas el teléfono o cambias de aplicación, la grabación continúa en segundo plano.
 
-- **Ubicación**: para mostrar tu posición, navegar hacia los puntos y grabar recorridos.
-- **Cámara**: solo si eliges tomarle una foto a un punto desde la app.
-- **Notificaciones**: para avisar que un recorrido se sigue grabando en segundo plano.
+Puedes recuperar una grabación interrumpida, consultar la distancia, duración y velocidad promedio, y mostrar u ocultar recorridos guardados. Para compartir un punto o un recorrido, expórtalo en **GPX**. También puedes importar puntos desde archivos GPX.
 
-Ningún dato se envía a servidores propios: los puntos, fotos y recorridos quedan guardados
-en el teléfono.
+## Permisos y datos
 
-## Soporte
+- **Ubicación.** Se usa para mostrar tu posición, guiarte y registrar recorridos.
+- **Cámara.** Se solicita cuando tomas una foto para un punto o escaneas un código QR.
 
-Este proyecto se mantiene para uso interno. Si encuentras un problema o tienes una idea,
-abre un [issue](https://github.com/Jose-Gallegos/rumboaustral/issues) en este repositorio.
+Los puntos, fotos, áreas y recorridos se guardan en el teléfono. Para descargar mapas necesitas conexión a internet.
+
+## Soporte y publicación
+
+Si encuentras un problema o quieres proponer una mejora, [abre un issue en GitHub](https://github.com/Jose-Gallegos/rumboaustral/issues).
+
+Para preparar una nueva versión, consulta la [guía de publicación en GitHub y Ganaderos.cl](web/rumboaustral/README.md).
