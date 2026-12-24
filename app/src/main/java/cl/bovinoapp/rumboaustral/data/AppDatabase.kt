@@ -8,14 +8,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Point::class, Label::class, Track::class, TrackPoint::class],
-    version = 3,
+    entities = [Point::class, Label::class, Track::class, TrackPoint::class, Area::class, AreaVertex::class],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun pointDao(): PointDao
     abstract fun labelDao(): LabelDao
     abstract fun trackDao(): TrackDao
+    abstract fun areaDao(): AreaDao
 
     companion object {
         @Volatile
@@ -28,7 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "rumbo-austral.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(object : Callback() {
                         // Solo instalaciones nuevas; en las existentes siembra la migración.
                         override fun onCreate(db: SupportSQLiteDatabase) = seedDefaultLabels(db)
@@ -37,7 +38,9 @@ abstract class AppDatabase : RoomDatabase() {
             }
 
         /** Agrega la tabla de etiquetas y las tres columnas de etiqueta en points (con FK SET NULL). */
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
+        // Públicas (no internal): Migration3To4Test, en app/src/androidTest (otro módulo Kotlin), las ejercita
+        // directamente sin pasar por Room.databaseBuilder.
+        val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS labels (" +
@@ -72,7 +75,7 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /** Foto por punto (columna nueva) y las tablas de recorridos grabados. */
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE points ADD COLUMN photoPath TEXT")
 
@@ -90,6 +93,43 @@ abstract class AppDatabase : RoomDatabase() {
                         "FOREIGN KEY(trackId) REFERENCES tracks(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_track_points_trackId ON track_points (trackId)")
+            }
+        }
+
+        /**
+         * Agrega `tracks.source` (RECORDED/IMPORTED, ver [TrackSource]) y las tablas de áreas
+         * georreferenciadas (potreros/exclusiones): `areas` y `area_vertices`, con la FK de
+         * `areas.zoneLabelId` a `labels` (ON DELETE SET NULL, igual que las de `points`) y el
+         * índice único (areaId, sequence) en `area_vertices` — ver
+         * docs/areas-georreferenciadas-diseno.md §4.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'RECORDED'")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS areas (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "name TEXT NOT NULL, description TEXT NOT NULL, kind TEXT NOT NULL, " +
+                        "zoneLabelId INTEGER, strokeColor INTEGER NOT NULL, fillColor INTEGER NOT NULL, " +
+                        "fillOpacity REAL NOT NULL, visible INTEGER NOT NULL, " +
+                        "createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, " +
+                        "FOREIGN KEY(zoneLabelId) REFERENCES labels(id) ON UPDATE NO ACTION ON DELETE SET NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_areas_zoneLabelId ON areas (zoneLabelId)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS area_vertices (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "areaId INTEGER NOT NULL, sequence INTEGER NOT NULL, " +
+                        "latitude REAL NOT NULL, longitude REAL NOT NULL, " +
+                        "FOREIGN KEY(areaId) REFERENCES areas(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_area_vertices_areaId ON area_vertices (areaId)")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_area_vertices_areaId_sequence " +
+                        "ON area_vertices (areaId, sequence)"
+                )
             }
         }
 

@@ -46,10 +46,20 @@ interface LabelDao {
     @Query("UPDATE points SET zoneLabelId = :newId WHERE zoneLabelId = :oldId")
     suspend fun replaceInZone(oldId: Long, newId: Long?)
 
+    // Una Zona también agrupa áreas (potreros/exclusiones), igual que a puntos: ver
+    // docs/areas-georreferenciadas-diseno.md §4. Consulta directa a la tabla "areas", igual que
+    // las de arriba lo hacen con "points" (sin pasar por AreaDao), para que deleteReplacing siga
+    // siendo una única @Transaction.
+    @Query("SELECT COUNT(*) FROM areas WHERE zoneLabelId = :id")
+    suspend fun countAreasUsing(id: Long): Int
+
+    @Query("UPDATE areas SET zoneLabelId = :newId WHERE zoneLabelId = :oldId")
+    suspend fun replaceAreaZone(oldId: Long, newId: Long?)
+
     /**
-     * Borra la etiqueta; si [replacementId] no es null, sus puntos pasan a esa etiqueta. Si es null quedan sin etiqueta.
-     * Devuelve false sin cambiar nada si la etiqueta ya no existe o el reemplazo no existe, es la misma
-     * etiqueta o es de otra categoría.
+     * Borra la etiqueta; si [replacementId] no es null, sus puntos (y, si es una Zona, sus áreas)
+     * pasan a esa etiqueta. Si es null quedan sin etiqueta. Devuelve false sin cambiar nada si la
+     * etiqueta ya no existe o el reemplazo no existe, es la misma etiqueta o es de otra categoría.
      */
     @Transaction
     suspend fun deleteReplacing(label: Label, replacementId: Long?): Boolean {
@@ -61,10 +71,14 @@ interface LabelDao {
             when (current.kind) {
                 LabelKind.TYPE -> replaceInType(current.id, replacementId)
                 LabelKind.STATUS -> replaceInStatus(current.id, replacementId)
-                LabelKind.ZONE -> replaceInZone(current.id, replacementId)
+                LabelKind.ZONE -> {
+                    replaceInZone(current.id, replacementId)
+                    replaceAreaZone(current.id, replacementId)
+                }
             }
         }
-        deleteById(current.id) // si no hubo reemplazo, la FK SET_NULL deja los puntos sin etiqueta
+        // Si no hubo reemplazo, la FK SET_NULL deja puntos y áreas sin etiqueta.
+        deleteById(current.id)
         return true
     }
 }

@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** Cuántos puntos y áreas usan una etiqueta. [total] es lo que importa para decidir si hace falta ofrecer un reemplazo. */
+data class LabelUsage(val points: Int, val areas: Int) {
+    val total: Int get() = points + areas
+}
+
 class LabelsViewModel(private val repository: LabelsRepository) : ViewModel() {
     private val _loaded = MutableStateFlow(false)
     /** false hasta que llega la primera lectura de la base: distingue "cargando" de "sin etiquetas". */
@@ -79,9 +84,17 @@ class LabelsViewModel(private val repository: LabelsRepository) : ViewModel() {
         }
     }
 
-    /** Cantidad de puntos que usan la etiqueta, o null si no se pudo consultar (se informa en [error]). */
-    suspend fun usageCount(label: Label): Int? = try {
-        repository.countPointsUsing(label.id)
+    /**
+     * Cantidad de puntos y áreas (potreros/exclusiones) que usan la etiqueta, o null si no se
+     * pudo consultar (se informa en [error]). Una Zona agrupa ambos (ver
+     * docs/areas-georreferenciadas-diseno.md §4); para TYPE/STATUS, [LabelUsage.areas] es
+     * siempre 0 porque esas categorías no se asignan a áreas.
+     */
+    suspend fun usageCount(label: Label): LabelUsage? = try {
+        LabelUsage(
+            points = repository.countPointsUsing(label.id),
+            areas = if (label.kind == LabelKind.ZONE) repository.countAreasUsing(label.id) else 0
+        )
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

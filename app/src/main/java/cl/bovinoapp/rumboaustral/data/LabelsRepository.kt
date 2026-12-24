@@ -17,6 +17,8 @@ class LabelsRepository(private val dao: LabelDao) {
 
     suspend fun countPointsUsing(labelId: Long): Int = dao.countPointsUsing(labelId)
 
+    suspend fun countAreasUsing(labelId: Long): Int = dao.countAreasUsing(labelId)
+
     /** @return false si no se borró (etiqueta inexistente o reemplazo inválido). */
     suspend fun delete(label: Label, replacementId: Long? = null): Boolean = dao.deleteReplacing(label, replacementId)
 }

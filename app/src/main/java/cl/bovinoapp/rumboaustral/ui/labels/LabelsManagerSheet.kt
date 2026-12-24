@@ -59,7 +59,7 @@ private val palette = LABEL_PALETTE
 /** Edición de una etiqueta existente ([label] != null) o alta de una nueva en [kind]. */
 private data class EditorState(val kind: LabelKind, val label: Label?)
 
-private data class PendingDelete(val label: Label, val usageCount: Int)
+private data class PendingDelete(val label: Label, val usage: LabelUsage)
 
 /**
  * Panel para crear, renombrar, recolorear, reordenar y borrar etiquetas. Es un panel inferior
@@ -246,6 +246,15 @@ private fun LabelEditorDialog(
     )
 }
 
+/** "Esta etiqueta está en uso en N puntos y M áreas" (omitiendo la parte que sea 0). */
+private fun usageMessage(usage: LabelUsage): String {
+    val parts = buildList {
+        if (usage.points > 0) add("${usage.points} ${if (usage.points == 1) "punto" else "puntos"}")
+        if (usage.areas > 0) add("${usage.areas} ${if (usage.areas == 1) "área" else "áreas"}")
+    }
+    return "Esta etiqueta está en uso en ${parts.joinToString(" y ")}."
+}
+
 @Composable
 private fun DeleteLabelDialog(
     pending: PendingDelete,
@@ -255,21 +264,20 @@ private fun DeleteLabelDialog(
     onDismiss: () -> Unit,
     onConfirm: (replacementId: Long?) -> Unit
 ) {
-    // null = dejar los puntos sin etiqueta
+    // null = dejar puntos/áreas sin etiqueta
     var replacement by remember { mutableStateOf<Label?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    val count = pending.usageCount
+    val usage = pending.usage
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Eliminar \"${pending.label.name}\"") },
         text = {
             Column {
-                if (count == 0) {
-                    Text("Ningún punto usa esta etiqueta.")
+                if (usage.total == 0) {
+                    Text("Nada usa esta etiqueta.")
                 } else {
                     Text(
-                        "Esta etiqueta está en uso en $count ${if (count == 1) "punto" else "puntos"}. " +
-                            "Puedes reemplazarla por otra; si no, esos puntos quedarán sin etiqueta."
+                        usageMessage(usage) + " Puedes reemplazarla por otra; si no, quedarán sin etiqueta."
                     )
                     Box(modifier = Modifier.padding(top = 12.dp)) {
                         OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
