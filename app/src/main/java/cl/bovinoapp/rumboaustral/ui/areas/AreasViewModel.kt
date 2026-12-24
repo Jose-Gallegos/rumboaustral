@@ -16,10 +16,14 @@ import cl.bovinoapp.rumboaustral.data.TracksRepository
 import cl.bovinoapp.rumboaustral.data.computeUsefulAreas
 import cl.bovinoapp.rumboaustral.gpx.AreaFileParser
 import cl.bovinoapp.rumboaustral.gpx.AreaImportPlanner
+import cl.bovinoapp.rumboaustral.gpx.AreaKmlExport
 import cl.bovinoapp.rumboaustral.gpx.AreaReconcileStatus
 import cl.bovinoapp.rumboaustral.gpx.ImportFormatException
+import cl.bovinoapp.rumboaustral.gpx.KmlArchive
 import cl.bovinoapp.rumboaustral.gpx.ParsedAreaFile
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -116,6 +120,54 @@ class AreasViewModel(
         }
     }
 
+    /** Respaldo KMZ de TODAS las áreas (potreros y exclusiones, de cualquier colección) — ver §8 del diseño. */
+    fun exportAreas(open: () -> OutputStream?) {
+        if (_importing.value || _saving.value) return
+        _saving.value = true
+        viewModelScope.launch {
+            try {
+                val (count, kmlBytes) = withContext(Dispatchers.IO) {
+                    val areas = areasRepository.observeAll().first()
+                    val zoneNames = labelsRepository.observeAll().first().associate { it.id to it.name }
+                    val entries = areas.map { area ->
+                        AreaKmlExport.ExportEntry(
+                            area = area,
+                            ring = areasRepository.getVertices(area.id).map { it.latitude to it.longitude },
+                            collectionName = area.zoneLabelId?.let { zoneNames[it] }
+                        )
+                    }
+                    val out = open() ?: throw IOException("No se pudo crear el archivo")
+                    val bytes = out.use { AreaKmlExport.exportKmz(entries, it) }
+                    areas.size to bytes
+                }
+                val countText = when (count) {
+                    0 -> "Respaldo creado (sin áreas)"
+                    1 -> "1 área exportada"
+                    else -> "$count áreas exportadas"
+                }
+                // Mismos límites que aplica AreaFileParser/KmlArchive al reimportar (cantidad de áreas y
+                // tamaño del KML sin comprimir): un respaldo que ya los supera no se podría reimportar
+                // completo, así que se avisa acá en vez de dejar que la persona lo descubra recién al
+                // intentar restaurarlo (§7/§8 del diseño: nunca en silencio).
+                val warnings = buildList {
+                    if (count > AreaFileParser.MAX_ENTRIES) {
+                        add("supera el máximo de ${AreaFileParser.MAX_ENTRIES} áreas que se puede reimportar de una vez")
+                    }
+                    if (kmlBytes > KmlArchive.MAX_FILE_BYTES) {
+                        add("el KML sin comprimir supera los ${KmlArchive.MAX_FILE_BYTES / (1024 * 1024)} MB que se puede reimportar")
+                    }
+                }
+                _message.value = if (warnings.isEmpty()) countText else "$countText — ${warnings.joinToString("; ")}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "No se pudo crear el respaldo"
+            } finally {
+                _saving.value = false
+            }
+        }
+    }
+
     // --- Importación KML/KMZ (ver docs/areas-georreferenciadas-diseno.md §7) ---
 
     private val _importing = MutableStateFlow(false)
@@ -155,15 +207,31 @@ class AreasViewModel(
                     return@launch
                 }
                 val existingZones = labelsRepository.observeAll().first().filter { it.kind == LabelKind.ZONE }
-                val folderNames = (parsed.areas.mapNotNull { it.collectionName } + parsed.lines.mapNotNull { it.collectionName }).distinct()
-                val ambiguous = folderNames.mapNotNull { name ->
-                    val matches = existingZones.filter { it.name.trim().equals(name.trim(), ignoreCase = true) }
+                val folderKeys = folderKeysOf(parsed)
+                // Una CollectionResolution POR FolderKey, no por nombre: dos Folder homónimos del
+                // mismo archivo (p. ej. el respaldo de dos Zonas que ya se llamaban igual) generan
+                // dos preguntas independientes, para que el usuario pueda fusionar cada uno con una
+                // Zona distinta en vez de una sola decisión compartida por nombre (ver FolderKey).
+                val namesAlreadyDefaulted = HashSet<String>()
+                val ambiguous = folderKeys.mapNotNull { key ->
+                    val matches = existingZones.filter { it.name.trim().equals(key.name.trim(), ignoreCase = true) }
                     // Puede haber varias Zonas con el mismo nombre: se ofrecen todas, nunca solo la primera
                     // (si no, el usuario podría terminar fusionando con la que no quería — §7 del diseño).
-                    if (matches.isEmpty()) null else CollectionResolution(name, matches)
+                    if (matches.isEmpty()) return@mapNotNull null
+                    // Solo el primer Folder con este nombre viene preseleccionado para fusionar (con la
+                    // primera coincidencia); cualquier otro Folder homónimo arranca en "crear una
+                    // colección nueva". Si ambos defaultearan al mismo match, aceptar sin revisar
+                    // fusionaría a los dos en la misma Zona — justo lo que esta pantalla existe para
+                    // evitar (§7 del diseño: nunca en silencio). Se normaliza igual que la búsqueda
+                    // de `matches` (trim + sin distinguir mayúsculas): si no, "Estancia Sur" y
+                    // "ESTANCIA SUR" se tratarían como nombres distintos y ambas filas, que en
+                    // realidad comparten los mismos candidatos, defaultearían a fusionar.
+                    val normalizedName = key.name.trim().lowercase()
+                    val chosenByDefault = if (namesAlreadyDefaulted.add(normalizedName)) matches.first().id else null
+                    CollectionResolution(key, matches, chosenByDefault)
                 }
                 if (ambiguous.isEmpty()) {
-                    val (resolved, pending) = assignCollectionTargets(folderNames, emptyMap())
+                    val (resolved, pending) = assignCollectionTargets(folderKeys, emptyMap())
                     startPreview(fileName, parsed, resolved, pending)
                 } else {
                     _pendingImport.value = PendingAreaImport(fileName, parsed, ambiguous)
@@ -191,9 +259,9 @@ class AreasViewModel(
         _importing.value = true
         viewModelScope.launch {
             try {
-                val folderNames = (pending.parsed.areas.mapNotNull { it.collectionName } + pending.parsed.lines.mapNotNull { it.collectionName }).distinct()
-                val byName = resolutions.associateBy { it.folderName }
-                val (resolved, pendingCollections) = assignCollectionTargets(folderNames, byName)
+                val folderKeys = folderKeysOf(pending.parsed)
+                val byKey = resolutions.associateBy { it.folderKey }
+                val (resolved, pendingCollections) = assignCollectionTargets(folderKeys, byKey)
                 _pendingImport.value = null
                 startPreview(pending.fileName, pending.parsed, resolved, pendingCollections)
             } catch (e: CancellationException) {
@@ -206,28 +274,40 @@ class AreasViewModel(
         }
     }
 
+    /** Todos los `Folder` (con nombre) que agrupan áreas o líneas del archivo, cada uno con su propia identidad (ver [FolderKey]). */
+    private fun folderKeysOf(parsed: ParsedAreaFile): List<FolderKey> {
+        val fromAreas = parsed.areas.mapNotNull { entry -> entry.collectionName?.let { FolderKey(it, entry.exportedZoneId) } }
+        val fromLines = parsed.lines.mapNotNull { entry -> entry.collectionName?.let { FolderKey(it, null) } }
+        return (fromAreas + fromLines).distinct()
+    }
+
     /**
-     * Decide, para cada nombre de `Folder`, si su colección ya existe (fusionar, id real y
+     * Decide, para cada `Folder` del archivo, si su colección ya existe (fusionar, id real y
      * positivo) o todavía no (marcador negativo único, a crear recién al confirmar la
      * importación — ver [AreaImportPreview.pendingCollections] y `confirmAreaImport`). No se
      * escribe nada en la base acá: así cancelar la vista previa no deja una Zona vacía creada de
      * más.
+     *
+     * La resolución del usuario ([resolutions]) es por [FolderKey] completo, no solo por nombre:
+     * dos `Folder` homónimos cada uno tiene su propia [CollectionResolution] (ver `loadAreaImport`),
+     * así que cada uno puede fusionarse con una Zona distinta, o uno fusionarse y el otro crear una
+     * Zona nueva — nunca comparten la misma decisión solo por llamarse igual.
      */
     private fun assignCollectionTargets(
-        folderNames: List<String>,
-        resolutions: Map<String, CollectionResolution>
-    ): Pair<Map<String, Long?>, Map<Long, String>> {
+        folderKeys: List<FolderKey>,
+        resolutions: Map<FolderKey, CollectionResolution>
+    ): Pair<Map<FolderKey, Long?>, Map<Long, String>> {
         var nextPlaceholder = -1L
-        val resolved = HashMap<String, Long?>()
+        val resolved = HashMap<FolderKey, Long?>()
         val pending = HashMap<Long, String>()
-        for (name in folderNames) {
-            val choice = resolutions[name]
+        for (key in folderKeys) {
+            val choice = resolutions[key]
             if (choice != null && choice.chosenLabelId != null) {
-                resolved[name] = choice.chosenLabelId
+                resolved[key] = choice.chosenLabelId
             } else {
                 val placeholder = nextPlaceholder--
-                resolved[name] = placeholder
-                pending[placeholder] = name
+                resolved[key] = placeholder
+                pending[placeholder] = key.name
             }
         }
         return resolved to pending
@@ -236,11 +316,13 @@ class AreasViewModel(
     private suspend fun startPreview(
         fileName: String,
         parsed: ParsedAreaFile,
-        resolvedByFolderName: Map<String, Long?>,
+        resolvedByFolderKey: Map<FolderKey, Long?>,
         pendingCollections: Map<Long, String>
     ) {
         val plan = withContext(Dispatchers.Default) {
-            AreaImportPlanner.plan(parsed, areasRepository.allWithGeometry()) { folder -> folder?.let { resolvedByFolderName[it] } }
+            AreaImportPlanner.plan(parsed, areasRepository.allWithGeometry()) { name, exportedZoneId ->
+                name?.let { resolvedByFolderKey[FolderKey(it, exportedZoneId)] }
+            }
         }
         if (plan.candidates.isEmpty() && plan.lines.isEmpty()) {
             _message.value = if (plan.invalid.isEmpty()) "El archivo no contiene polígonos ni líneas válidos"
@@ -335,6 +417,7 @@ class AreasViewModel(
                         if (createsNew) {
                             creates += Area(
                                 name = candidate.entry.name,
+                                description = candidate.entry.description,
                                 kind = kind,
                                 zoneLabelId = resolveZoneLabelId(candidate.zoneLabelId),
                                 strokeColor = AreaStyleDefaults.strokeColorFor(kind),

@@ -24,6 +24,17 @@ data class RawAreaEntry(
     val ring: List<Pair<Double, Double>>?,
     val explicitKind: AreaKind?,
     val suggestsExclusionByName: Boolean,
+    /** De `<description>` (ciclo exportar→reimportar, ver [AreaKmlExport]); vacío si no trae ninguna. */
+    val description: String = "",
+    /**
+     * De `<Folder><ExtendedData><Data name="rumboaustral_zone_id">` (ver [AreaKmlExport]): un
+     * identificador que solo distingue, DENTRO de este mismo archivo, dos `Folder` con igual
+     * [collectionName] pero que en el origen eran colecciones distintas — nunca se usa para
+     * buscar una Zona existente por id (el id es del dispositivo/base de datos de origen, no
+     * tiene por qué significar nada en destino). Null si el archivo no lo trae (KML de otro
+     * origen, o un único `Folder` con ese nombre).
+     */
+    val exportedZoneId: Long? = null,
     val problem: String? = null
 )
 
@@ -45,6 +56,9 @@ data class ParsedAreaFile(
 
 /** Nombre del dato propio que guarda [AreaKind] al exportar (ver GpxIo/§7 del diseño). */
 const val RUMBOAUSTRAL_KIND_DATA_NAME = "rumboaustral_kind"
+
+/** Nombre del dato propio que distingue, dentro de un mismo archivo, dos `Folder` homónimos (ver [RawAreaEntry.exportedZoneId]). */
+const val RUMBOAUSTRAL_ZONE_ID_DATA_NAME = "rumboaustral_zone_id"
 
 /**
  * Lee polígonos y líneas (potreros, zonas de exclusión, líneas sueltas) desde KML o KMZ — hermano
@@ -97,7 +111,7 @@ object AreaFileParser {
     }
 
     /** Pila (depth -> nombre) de las carpetas `Folder` abiertas; la de más arriba es la colección del Placemark actual. */
-    private class FolderFrame(val depth: Int, var name: String = "")
+    private class FolderFrame(val depth: Int, var name: String = "", var exportedZoneId: Long? = null)
 
     private fun parseKml(p: XmlPullParser): ParsedAreaFile {
         val areas = mutableListOf<RawAreaEntry>()
@@ -117,14 +131,32 @@ object AreaFileParser {
                         val top = folderStack.lastOrNull()
                         if (top != null && p.depth == top.depth + 1) top.name = readText(p)
                     }
+                    // Un `Data` visto acá (no dentro de `parsePlacemark`, que consume todo su propio
+                    // subárbol) solo puede pertenecer al `ExtendedData` del `Folder`/`Document`
+                    // actual, nunca a un Placemark.
+                    "Data" -> {
+                        val top = folderStack.lastOrNull()
+                        if (top != null && p.getAttributeValue(null, "name") == RUMBOAUSTRAL_ZONE_ID_DATA_NAME) {
+                            val depth = p.depth
+                            var value: String? = null
+                            while (true) {
+                                val innerEv = p.next()
+                                if (innerEv == XmlPullParser.END_DOCUMENT || (innerEv == XmlPullParser.END_TAG && p.depth == depth)) break
+                                if (innerEv == XmlPullParser.START_TAG && p.local() == "value") value = readText(p)
+                            }
+                            top.exportedZoneId = value?.trim()?.toLongOrNull()
+                        }
+                    }
                     "Placemark" -> {
                         index++
-                        val collection = folderStack.lastOrNull()?.name?.trim()?.takeIf { it.isNotEmpty() }
+                        val top = folderStack.lastOrNull()
+                        val collection = top?.name?.trim()?.takeIf { it.isNotEmpty() }
+                        val exportedZoneId = top?.exportedZoneId
                         // Siempre se parsea (para que el cursor del XML avance más allá del Placemark),
                         // aunque ya no quede cupo: así un archivo con exactamente MAX_ENTRIES geometrías
                         // y nada más después no queda marcado como truncado por error (solo se marca si
                         // de verdad había algo más que no entró).
-                        val result = parsePlacemark(p, index, collection)
+                        val result = parsePlacemark(p, index, collection, exportedZoneId)
                         var remaining = MAX_ENTRIES - total()
                         val takenAreas = result.areas.take(remaining)
                         remaining -= takenAreas.size
@@ -152,9 +184,10 @@ object AreaFileParser {
      * `Placemark` con solo un `Point` u otra geometría no soportada devuelve listas vacías: quien
      * llama lo cuenta como omitido, nunca lo descarta en silencio.
      */
-    private fun parsePlacemark(p: XmlPullParser, placemarkIndex: Int, collection: String?): PlacemarkResult {
+    private fun parsePlacemark(p: XmlPullParser, placemarkIndex: Int, collection: String?, exportedZoneId: Long?): PlacemarkResult {
         val placemarkDepth = p.depth
         var name = ""
+        var description = ""
         var explicitKind: AreaKind? = null
         var hadKindData = false
 
@@ -174,6 +207,7 @@ object AreaFileParser {
             when (ev) {
                 XmlPullParser.START_TAG -> when (p.local()) {
                     "name" -> if (p.depth == placemarkDepth + 1) name = readText(p)
+                    "description" -> if (p.depth == placemarkDepth + 1) description = readText(p)
                     "Polygon" -> {
                         currentPolygon = PolygonBuild()
                         polygonDepth = p.depth
@@ -227,14 +261,14 @@ object AreaFileParser {
             val label = "Polígono #$placemarkIndex" + if (polygons.size > 1) ".${i + 1}" else ""
             when {
                 build.hasInner -> RawAreaEntry(
-                    label, collection, entryName, null, explicitKind, suggestsExclusion,
+                    label, collection, entryName, null, explicitKind, suggestsExclusion, description, exportedZoneId,
                     problem = "Tiene un hueco interior, no soportado todavía"
                 )
-                build.ring == null -> RawAreaEntry(label, collection, entryName, null, explicitKind, suggestsExclusion, problem = "Sin coordenadas")
+                build.ring == null -> RawAreaEntry(label, collection, entryName, null, explicitKind, suggestsExclusion, description, exportedZoneId, problem = "Sin coordenadas")
                 else -> {
                     val ring = parseRing(build.ring!!)
-                    if (ring == null) RawAreaEntry(label, collection, entryName, null, explicitKind, suggestsExclusion, problem = "Coordenadas ilegibles")
-                    else RawAreaEntry(label, collection, entryName, ring, explicitKind, suggestsExclusion)
+                    if (ring == null) RawAreaEntry(label, collection, entryName, null, explicitKind, suggestsExclusion, description, exportedZoneId, problem = "Coordenadas ilegibles")
+                    else RawAreaEntry(label, collection, entryName, ring, explicitKind, suggestsExclusion, description, exportedZoneId)
                 }
             }
         }

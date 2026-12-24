@@ -14,6 +14,7 @@ import cl.bovinoapp.rumboaustral.data.LabelsRepository
 import cl.bovinoapp.rumboaustral.data.TracksRepository
 import cl.bovinoapp.rumboaustral.gpx.AreaImportCandidate
 import cl.bovinoapp.rumboaustral.gpx.AreaImportPlan
+import cl.bovinoapp.rumboaustral.gpx.AreaKmlExport
 import cl.bovinoapp.rumboaustral.gpx.AreaReconcileStatus
 import cl.bovinoapp.rumboaustral.gpx.LineImportCandidate
 import cl.bovinoapp.rumboaustral.gpx.RawAreaEntry
@@ -155,6 +156,71 @@ class AreaImportIntegrationTest {
         val afterRestore = viewModel.importPreview.value!!
         assertEquals(AreaReconcileStatus.IDENTICAL, afterRestore.statusFor(0))
         assertTrue("Al restaurar el tipo original vuelve a ser idéntico: no debe seguir seleccionado", 0 !in afterRestore.selectedAreas)
+    }
+
+    /**
+     * Cobertura pedida en una revisión posterior: reimportar el respaldo de dos Zonas que ya se
+     * llamaban igual ("Estancia Sur") no debe forzar al usuario a una única decisión de fusión
+     * compartida (lo que las fundiría en la misma Zona), y la primera coincidencia preseleccionada
+     * por [CollectionResolution] no debe terminar aplicándose a ambas por accidente.
+     */
+    @Test
+    fun reimportarDosZonasHomonimasPermiteFusionarCadaUnaConLaSuya() = runBlocking {
+        val zoneA = db.labelDao().insert(Label(kind = LabelKind.ZONE, name = "Estancia Sur", color = 0xFF112233.toInt()))
+        val zoneB = db.labelDao().insert(Label(kind = LabelKind.ZONE, name = "Estancia Sur", color = 0xFF445566.toInt()))
+
+        // El respaldo de ambas Zonas (ver AreaKmlExport): dos Folder "Estancia Sur", cada uno con
+        // su propio rumboaustral_zone_id — exactamente lo que AreasViewModel.exportAreas generaría.
+        val kml = AreaKmlExport.buildKml(
+            listOf(
+                AreaKmlExport.ExportEntry(
+                    area = Area(name = "Campo A", kind = AreaKind.PADDOCK, zoneLabelId = zoneA),
+                    ring = listOf(-53.0 to -70.5, -53.0 to -70.49, -52.99 to -70.49, -52.99 to -70.5),
+                    collectionName = "Estancia Sur"
+                ),
+                AreaKmlExport.ExportEntry(
+                    area = Area(name = "Campo B", kind = AreaKind.PADDOCK, zoneLabelId = zoneB),
+                    ring = listOf(-53.1 to -70.6, -53.1 to -70.59, -53.09 to -70.59, -53.09 to -70.6),
+                    collectionName = "Estancia Sur"
+                )
+            )
+        )
+
+        val viewModel = AreasViewModel(db, areasRepository, labelsRepository, tracksRepository)
+        viewModel.loadAreaImport("respaldo.kmz") { ByteArrayInputStream(kml.toByteArray()) }
+        val pending = withTimeout(5_000) { viewModel.pendingImport.filterNotNull().first() }
+
+        // El punto central de esta prueba: dos preguntas independientes, una por cada Folder de
+        // origen, no una sola compartida por nombre.
+        assertEquals(2, pending.ambiguous.size)
+        val resolutionForA = pending.ambiguous.single { it.folderKey.exportedZoneId == zoneA }
+        val resolutionForB = pending.ambiguous.single { it.folderKey.exportedZoneId == zoneB }
+
+        // Default seguro: como ambas comparten los mismos candidatos ("Estancia Sur" x2), si las
+        // dos defaultearan a la misma Zona, aceptar sin revisar las fusionaría por accidente. Solo
+        // una de las dos debe venir preseleccionada para fusionar; la otra arranca en "crear nueva".
+        val defaultedToMerge = listOf(resolutionForA, resolutionForB).count { it.chosenLabelId != null }
+        assertEquals("Solo una de las dos filas debe defaultear a fusionar, nunca ambas", 1, defaultedToMerge)
+
+        // Cada una se fusiona con SU zona de origen, no con "la primera coincidencia" por defecto.
+        viewModel.confirmCollections(
+            listOf(resolutionForA.copy(chosenLabelId = zoneA), resolutionForB.copy(chosenLabelId = zoneB))
+        )
+        val preview = withTimeout(5_000) { viewModel.importPreview.filterNotNull().first() }
+        // Ambos candidatos son NEW: vienen preseleccionados por defecto (ver startPreview), no hace
+        // falta tocar la selección.
+        assertEquals(setOf(0, 1), preview.selectedAreas)
+
+        viewModel.confirmAreaImport()
+        withTimeout(5_000) { viewModel.message.filterNotNull().first() }
+
+        val areas = areasRepository.observeAll().first()
+        val campoA = areas.single { it.name == "Campo A" }
+        val campoB = areas.single { it.name == "Campo B" }
+        assertEquals("Campo A debe quedar en la Zona A, no en la primera coincidencia", zoneA, campoA.zoneLabelId)
+        assertEquals("Campo B debe quedar en la Zona B, no fundido con Campo A", zoneB, campoB.zoneLabelId)
+        // Ninguna Zona nueva: ambas se fusionaron con las que ya existían.
+        assertEquals(2, labelsRepository.observeAll().first().size)
     }
 
     @Test

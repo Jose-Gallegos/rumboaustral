@@ -492,3 +492,77 @@ Cuarta ronda, ajustes menores de documentación:
 Este documento queda sujeto a aprobación. No se debe empezar a modificar código de producción
 hasta confirmarlo. El primer paso acordado, una vez aprobado, es el punto 9.1 (`GeoMath` +
 tests), que no toca nada más del proyecto.
+
+## 15. Estado del plan incremental (§9)
+
+- [x] 1. `GeoMath`: área/perímetro geodésico + validación de autointersección.
+- [x] 2. Modelo de datos `Area`/`AreaVertex`, DAO, repositorio, `MIGRATION_3_4`/`_5` (ver
+  [AreaDao.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/data/AreaDao.kt)).
+- [x] 3. Intersección/superficie útil con JTS (ver
+  [UsefulArea.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/data/UsefulArea.kt)).
+- [x] 4. Visualización de solo-lectura en el mapa (`PolygonLayer.kt`).
+- [x] 5. Creación/edición de polígonos sobre el mapa (`AreaSaveDialog.kt`).
+- [x] 6. Pantalla de gestión de áreas
+  ([AreasListScreen.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/ui/areas/AreasListScreen.kt)).
+- [x] 7. Importación KML/KMZ con reconciliación
+  ([AreaFileParser.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/gpx/AreaFileParser.kt),
+  [AreaImportPlanner.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/gpx/AreaImportPlanner.kt)).
+- [x] 8. **Exportación KML/KMZ** — nuevo
+  [AreaKmlExport.kt](../app/src/main/java/cl/bovinoapp/rumboaustral/gpx/AreaKmlExport.kt): un
+  `Placemark` por `Area` (anillo cerrado solo en el XML, `ExtendedData rumboaustral_kind`,
+  `Folder` por colección), `exportKml`/`exportKmz` (KMZ con `doc.kml`, el nombre que
+  `KmlArchive.extractKml` prioriza al reimportar). Conectado en `AreasViewModel.exportAreas` y
+  el botón "Exportar KMZ" de `AreasListScreen`. El XML se arma a mano (no con `XmlSerializer`,
+  como sí hace `GpxIo`) para que el exportador sea puro JVM y probable sin Robolectric —
+  `AreaKmlExportTest` cubre el cierre de anillo y el ciclo exportar→reimportar (geometría,
+  nombre, colección, `kind` y descripción, ver §11).
+  **Correcciones de dos rondas de revisión de código posteriores:**
+  - El `Folder` se agrupa por `area.zoneLabelId`, no por el nombre de la colección: dos Zonas
+    distintas con el mismo nombre (el §7 admite esa ambigüedad al importar) se habrían fundido
+    en un único `Folder` al exportar, perdiendo la distinción.
+  - **Esa fusión seguía ocurriendo recién al reimportar**, porque `AreasViewModel` resolvía las
+    colecciones por nombre de `Folder` sin distinguir dos homónimos del mismo archivo. Se agregó
+    `<Folder><ExtendedData><Data name="rumboaustral_zone_id">` (nuevo
+    `RawAreaEntry.exportedZoneId`, que viaja también a través de `AreaImportPlanner.plan`): un
+    identificador que solo sirve para distinguir, DENTRO de un mismo archivo, dos `Folder`
+    homónimos como colecciones distintas — nunca para buscar una Zona existente por ese id (que
+    es del dispositivo de origen). `AreasViewModel` ahora resuelve cada `Folder` por la clave
+    compuesta (nombre, `exportedZoneId`): al crear una Zona nueva, cada uno recibe su propio
+    marcador, en vez de compartir uno solo por nombre.
+  - `<description>` ahora también hace el viaje de ida y vuelta: `AreaFileParser` la lee (nuevo
+    campo `RawAreaEntry.description`) y `AreasViewModel.confirmAreaImport` la usa al crear el
+    área; antes se exportaba pero se perdía en silencio al reimportar.
+  - `AreasViewModel.exportAreas` avisa explícitamente si la cantidad de áreas supera
+    `AreaFileParser.MAX_ENTRIES`, o si el KML sin comprimir supera `KmlArchive.MAX_FILE_BYTES`
+    (20 MB — el límite real al reimportar, no el del KMZ ya comprimido): ese respaldo no se
+    podría reimportar completo de una vez, y es mejor decirlo al exportar que dejar que se
+    descubra recién al restaurarlo.
+  - **La fusión de colecciones homónimas seguía ocurriendo al reimportar el propio respaldo**,
+    aunque el exportador ya generara dos `Folder` separados: `AreasViewModel` resolvía la
+    ambigüedad por nombre de `Folder`, así que dos Zonas que ya se llamaban igual terminaban con
+    una única decisión de fusión compartida (y la primera coincidencia preseleccionada por
+    defecto aplicada a ambas). Se movió `FolderKey` a `AreaImportState.kt` y `CollectionResolution`
+    ahora carga la clave completa (nombre + `exportedZoneId`), no solo el nombre: cada `Folder`
+    homónimo del archivo genera su propia pregunta de fusión en `AreaCollectionsDialog`
+    (numerada "colección 1 de 2" cuando hace falta), y puede fusionarse con una Zona distinta de
+    la que elige el otro. Cubierto por
+    `AreaImportIntegrationTest.reimportarDosZonasHomonimasPermiteFusionarCadaUnaConLaSuya`
+    (instrumentado, no se pudo ejecutar en el dispositivo en esta sesión por la clasificación de
+    modo automático, pero compila y ejercita el mismo parseo ya cubierto por tests JVM).
+  - **Cuarta ronda:** aunque la decisión ya sea independiente por `FolderKey`, el default de
+    `CollectionResolution.chosenLabelId` (primera coincidencia) seguía proponiendo fusionar
+    AMBOS `Folder` homónimos con la misma Zona: aceptar la fase 1 sin revisar nada los fundía
+    igual. `AreasViewModel.loadAreaImport` ahora solo preselecciona el primer `Folder` de cada
+    nombre para fusionar; cualquier otro homónimo arranca en "crear una colección nueva" (nunca
+    en silencio). Además, `ParsedAreaFile.sampleAreaNames` (nuevo, en `AreaImportState.kt`)
+    muestra en `AreaCollectionsDialog` algunos nombres de potrero de cada `Folder` ("Incluye:
+    Campo A, Campo B…"), para que el usuario pueda reconocer a cuál corresponde cada fila
+    homónima más allá del número de posición. Cubierto por `AreaImportStateTest` (JVM) y por una
+    aserción nueva en el test instrumentado anterior.
+  - **Detalle de la cuarta ronda:** ese default (solo el primer `Folder` de cada nombre
+    preseleccionado) comparaba nombres exactos, pero la búsqueda de `matches` ya normaliza
+    mayúsculas/espacios (`trim()` + `ignoreCase`). "Estancia Sur" y "ESTANCIA SUR" se habrían
+    tratado como nombres distintos y ambas filas (que comparten los mismos candidatos) habrían
+    quedado preseleccionadas para fusionar. Se corrigió normalizando con el mismo criterio
+    (`trim().lowercase()`) antes de registrar qué nombre ya tiene su default.
+- [ ] 9. Pulido: visibilidad individual/por colección, encuadre de cámara.

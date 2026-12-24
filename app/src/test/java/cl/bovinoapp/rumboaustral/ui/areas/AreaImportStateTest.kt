@@ -4,6 +4,7 @@ import cl.bovinoapp.rumboaustral.data.AreaKind
 import cl.bovinoapp.rumboaustral.gpx.AreaImportCandidate
 import cl.bovinoapp.rumboaustral.gpx.AreaImportPlan
 import cl.bovinoapp.rumboaustral.gpx.AreaReconcileStatus
+import cl.bovinoapp.rumboaustral.gpx.ParsedAreaFile
 import cl.bovinoapp.rumboaustral.gpx.RawAreaEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -82,5 +83,43 @@ class AreaImportStateTest {
             .copy(keepExistingOverrides = setOf(0))
 
         assertTrue(!preview.replacesExisting(0))
+    }
+
+    private fun areaEntry(name: String, collectionName: String?, exportedZoneId: Long?) = RawAreaEntry(
+        label = name, collectionName = collectionName, name = name,
+        ring = listOf(0.0 to 0.0, 0.0 to 1.0, 1.0 to 1.0), explicitKind = null,
+        suggestsExclusionByName = false, exportedZoneId = exportedZoneId
+    )
+
+    @Test
+    fun sampleAreaNamesSoloTraeLasDelFolderKeyPedido() {
+        // Dos Folder "Estancia Sur" homónimos (zoneId 10 y 20, ver AreaKmlExport/AreaFileParser):
+        // sampleAreaNames no debe mezclar los potreros de uno con los del otro.
+        val parsed = ParsedAreaFile(
+            areas = listOf(
+                areaEntry("Campo A", "Estancia Sur", 10L),
+                areaEntry("Campo B", "Estancia Sur", 20L),
+                areaEntry("Suelto", null, null)
+            ),
+            lines = emptyList(), skippedPlacemarks = 0, truncated = false
+        )
+        val (namesForA, totalA) = parsed.sampleAreaNames(FolderKey("Estancia Sur", 10L))
+        assertEquals(listOf("Campo A"), namesForA)
+        assertEquals(1, totalA)
+
+        val (namesForB, totalB) = parsed.sampleAreaNames(FolderKey("Estancia Sur", 20L))
+        assertEquals(listOf("Campo B"), namesForB)
+        assertEquals(1, totalB)
+    }
+
+    @Test
+    fun sampleAreaNamesRecortaAlLimiteYReportaElTotalReal() {
+        val parsed = ParsedAreaFile(
+            areas = (1..5).map { areaEntry("Campo $it", "Estancia Sur", 10L) },
+            lines = emptyList(), skippedPlacemarks = 0, truncated = false
+        )
+        val (names, total) = parsed.sampleAreaNames(FolderKey("Estancia Sur", 10L), limit = 3)
+        assertEquals(listOf("Campo 1", "Campo 2", "Campo 3"), names)
+        assertEquals(5, total)
     }
 }

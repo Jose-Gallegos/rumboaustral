@@ -49,9 +49,12 @@ data class AreaImportPlan(
 /**
  * Reconcilia los polígonos leídos de un archivo contra las áreas que ya existen, para no duplicar
  * al reimportar un KML actualizado (§7 del diseño). Lógica pura (sin Android/Room): quien llama ya
- * resolvió qué colección (`zoneLabelId`) corresponde a cada nombre de `Folder` del archivo —
+ * resolvió qué colección (`zoneLabelId`) corresponde a cada `Folder` del archivo —
  * ver [resolveZoneLabelId] — porque esa decisión (fusionar o crear una Zona nueva) necesita
- * preguntarle al usuario antes de poder comparar.
+ * preguntarle al usuario antes de poder comparar. [resolveZoneLabelId] recibe también
+ * `exportedZoneId` ([RawAreaEntry.exportedZoneId]) para que quien llama pueda distinguir, dentro
+ * del mismo archivo, dos `Folder` con el mismo nombre pero que en el origen eran colecciones
+ * distintas (ver [AreaKmlExport]) — nunca se funden en una sola por compartir nombre.
  */
 object AreaImportPlanner {
     /** Mismo umbral que separa "potreros distintos" de "el mismo con jitter de redigitalización". */
@@ -68,7 +71,7 @@ object AreaImportPlanner {
     fun plan(
         file: ParsedAreaFile,
         existing: List<ExistingAreaGeometry>,
-        resolveZoneLabelId: (String?) -> Long?
+        resolveZoneLabelId: (name: String?, exportedZoneId: Long?) -> Long?
     ): AreaImportPlan {
         val invalid = mutableListOf<InvalidAreaEntry>()
         val prepared = mutableListOf<Prepared>()
@@ -85,7 +88,7 @@ object AreaImportPlanner {
                 invalid += InvalidAreaEntry(entry.name.ifBlank { entry.label }, "Geometría inválida (polígono degenerado)")
                 continue
             }
-            val zoneLabelId = resolveZoneLabelId(entry.collectionName)
+            val zoneLabelId = resolveZoneLabelId(entry.collectionName, entry.exportedZoneId)
             val kind = entry.explicitKind ?: if (entry.suggestsExclusionByName) AreaKind.EXCLUSION else AreaKind.PADDOCK
             prepared += Prepared(entry, zoneLabelId, kind)
         }

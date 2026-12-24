@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -98,6 +99,11 @@ fun AreasListScreen(container: AppContainer) {
             viewModel.loadAreaImport(fileName) { resolver.openInputStream(uri) }
         }
     }
+    val exportPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.google-earth.kmz")
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.exportAreas { context.contentResolver.openOutputStream(uri, "wt") }
+    }
     pendingImport?.let { pending ->
         AreaCollectionsDialog(
             pending = pending,
@@ -151,13 +157,25 @@ fun AreasListScreen(container: AppContainer) {
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            OutlinedButton(
-                onClick = { filePicker.launch(arrayOf("*/*")) },
-                enabled = !importing && !saving,
-                modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp)
-            ) {
-                Icon(Icons.Filled.FileOpen, contentDescription = null)
-                Text(if (importing) "Procesando…" else "Importar archivo", modifier = Modifier.padding(start = 8.dp))
+            Row(modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp)) {
+                OutlinedButton(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    enabled = !importing && !saving
+                ) {
+                    Icon(Icons.Filled.FileOpen, contentDescription = null)
+                    Text(if (importing) "Procesando…" else "Importar archivo", modifier = Modifier.padding(start = 8.dp))
+                }
+                OutlinedButton(
+                    onClick = {
+                        val date = java.time.LocalDate.now()
+                        exportPicker.launch("rumbo-austral-areas-$date.kmz")
+                    },
+                    enabled = !importing && !saving && items.isNotEmpty(),
+                    modifier = Modifier.padding(start = 8.dp)
+                ) {
+                    Icon(Icons.Filled.SaveAlt, contentDescription = null)
+                    Text("Exportar KMZ", modifier = Modifier.padding(start = 8.dp))
+                }
             }
             if (items.isEmpty()) {
                 Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {

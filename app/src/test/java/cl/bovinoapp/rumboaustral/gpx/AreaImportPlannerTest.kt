@@ -20,13 +20,13 @@ private fun entry(
     kind: AreaKind? = null,
     suggestsExclusion: Boolean = false,
     problem: String? = null
-) = RawAreaEntry("Polígono", collection, name, ring, kind, suggestsExclusion, problem)
+) = RawAreaEntry("Polígono", collection, name, ring, kind, suggestsExclusion, problem = problem)
 
 private fun existing(id: Long, name: String, kind: AreaKind = AreaKind.PADDOCK, zoneLabelId: Long? = 1L, ring: List<Pair<Double, Double>> = ring()) =
     ExistingAreaGeometry(id, name, kind, zoneLabelId, ring)
 
 private fun planOf(vararg entries: RawAreaEntry, existing: List<ExistingAreaGeometry> = emptyList(), lines: List<RawLineEntry> = emptyList()) =
-    AreaImportPlanner.plan(ParsedAreaFile(entries.toList(), lines, 0, false), existing) { 1L }
+    AreaImportPlanner.plan(ParsedAreaFile(entries.toList(), lines, 0, false), existing) { _, _ -> 1L }
 
 class AreaImportPlannerTest {
     @Test
