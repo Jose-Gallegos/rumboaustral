@@ -23,7 +23,7 @@ import cl.bovinoapp.rumboaustral.data.AreaKind
 /**
  * Nombre y tipo (potrero/exclusión) de un área recién dibujada en el mapa, antes de guardarla —
  * ver docs/areas-georreferenciadas-diseno.md §9.5. La colección (Zona/estancia) se asigna después,
- * desde la futura pantalla de gestión de áreas (§9, punto 6), no acá.
+ * desde la pantalla de gestión de áreas (§9, punto 6; ver AreasListScreen), no acá.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

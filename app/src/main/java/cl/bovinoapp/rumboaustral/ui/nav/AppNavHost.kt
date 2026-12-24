@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -36,6 +37,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.NavType
 import cl.bovinoapp.rumboaustral.AppContainer
+import cl.bovinoapp.rumboaustral.ui.areas.AreasListScreen
 import cl.bovinoapp.rumboaustral.ui.downloads.DownloadsScreen
 import cl.bovinoapp.rumboaustral.ui.map.MapScreen
 import cl.bovinoapp.rumboaustral.ui.points.PointEditScreen
@@ -46,6 +48,7 @@ private const val ROUTE_MAP = "mapa"
 private const val ROUTE_POINTS = "puntos"
 private const val ROUTE_DOWNLOADS = "descargas"
 private const val ROUTE_TRACKS = "recorridos"
+private const val ROUTE_AREAS = "areas"
 private const val ROUTE_POINT_EDIT = "punto/editar?pointId={pointId}&lat={lat}&lon={lon}"
 
 private const val EXIT_WINDOW_MILLIS = 2_000L
@@ -62,6 +65,7 @@ private val bottomTabs = listOf(
     BottomTab(ROUTE_MAP, "Mapa", Icons.Filled.Map),
     BottomTab(ROUTE_POINTS, "Puntos", Icons.Filled.Place),
     BottomTab(ROUTE_TRACKS, "Recorridos", Icons.Filled.Route),
+    BottomTab(ROUTE_AREAS, "Áreas", Icons.Filled.Terrain),
     BottomTab(ROUTE_DOWNLOADS, "Mapas", Icons.Filled.CloudDownload)
 )
 
@@ -160,6 +164,9 @@ fun AppNavHost(container: AppContainer) {
             }
             composable(ROUTE_DOWNLOADS) {
                 DownloadsScreen(container = container)
+            }
+            composable(ROUTE_AREAS) {
+                AreasListScreen(container = container)
             }
             composable(ROUTE_TRACKS) {
                 TracksListScreen(

@@ -22,15 +22,18 @@ interface AreaDao {
     suspend fun insertArea(area: Area): Long
 
     /**
-     * Actualiza solo nombre/descripción/estilo/colección/visibilidad, sin tocar `createdAt` ni
-     * `geometryUpdatedAt`: a diferencia de escribir la entidad [Area] entera, esta consulta no
-     * puede pisarlos con un valor desactualizado si quien llama tenía una copia vieja del área
-     * (p. ej. si la geometría se reemplazó mientras tanto).
+     * Actualiza solo nombre/descripción/estilo/colección, sin tocar `createdAt`,
+     * `geometryUpdatedAt` ni `visible`: a diferencia de escribir la entidad [Area] entera, esta
+     * consulta no puede pisar esos campos con un valor desactualizado si quien llama tenía una
+     * copia vieja del área (p. ej. si la geometría se reemplazó, o se alternó la visibilidad con
+     * [toggleVisible], mientras tanto). Cambiar `visible` es exclusivamente trabajo de
+     * [toggleVisible]; esta consulta ni siquiera lo recibe, para que no se pueda pisar por error
+     * desde una copia en memoria.
      */
     @Query(
         "UPDATE areas SET name = :name, description = :description, kind = :kind, " +
             "zoneLabelId = :zoneLabelId, strokeColor = :strokeColor, fillColor = :fillColor, " +
-            "fillOpacity = :fillOpacity, visible = :visible, updatedAt = :updatedAt WHERE id = :id"
+            "fillOpacity = :fillOpacity, updatedAt = :updatedAt WHERE id = :id"
     )
     suspend fun updateDetails(
         id: Long,
@@ -41,9 +44,21 @@ interface AreaDao {
         strokeColor: Int,
         fillColor: Int,
         fillOpacity: Double,
-        visible: Boolean,
         updatedAt: Long
     )
+
+    /**
+     * Invierte `visible` (y toca `updatedAt`) en la base, sin leer ni escribir el resto de los
+     * campos: a diferencia de escribir la entidad [Area] entera con una copia en memoria, esta
+     * consulta no puede pisar con un valor desactualizado una edición de
+     * nombre/descripción/estilo/colección hecha mientras tanto, y tampoco depende de que quien
+     * llama tenga el valor de `visible` al día — alternar la visibilidad desde la lista (ver
+     * `AreasViewModel.toggleVisible`) es la operación más frecuente sobre un área y la que más
+     * fácil es que se dispare sobre una copia vieja. `NOT` sobre el entero 0/1 que Room usa para
+     * un `Boolean` da exactamente el valor contrario (`NOT 0` = 1, `NOT 1` = 0).
+     */
+    @Query("UPDATE areas SET visible = NOT visible, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun toggleVisible(id: Long, updatedAt: Long)
 
     @Query("DELETE FROM area_vertices WHERE areaId = :areaId")
     suspend fun deleteVertices(areaId: Long)

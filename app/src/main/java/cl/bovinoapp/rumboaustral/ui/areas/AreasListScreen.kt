@@ -1,0 +1,260 @@
+package cl.bovinoapp.rumboaustral.ui.areas
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import cl.bovinoapp.rumboaustral.AppContainer
+import cl.bovinoapp.rumboaustral.data.Area
+import cl.bovinoapp.rumboaustral.data.AreaKind
+import cl.bovinoapp.rumboaustral.data.LABEL_PALETTE
+import cl.bovinoapp.rumboaustral.data.Label
+import cl.bovinoapp.rumboaustral.ui.areasViewModelFactory
+import cl.bovinoapp.rumboaustral.ui.labels.ColorDot
+
+/**
+ * Pantalla "Áreas" (ver docs/areas-georreferenciadas-diseno.md §8/§9, punto 6): lista los potreros
+ * y zonas de exclusión agrupados por colección (Zona/estancia), con su superficie útil, y permite
+ * editar nombre, descripción, tipo, colección y estilo, o eliminar cada una. La creación y la
+ * edición de la geometría siguen ocurriendo en el mapa (§9.5); acá solo se gestionan sus datos.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AreasListScreen(container: AppContainer) {
+    val viewModel: AreasViewModel = viewModel(factory = areasViewModelFactory(container))
+    val items by viewModel.items.collectAsState()
+    val zoneLabels by viewModel.zoneLabels.collectAsState()
+    var areaToEdit by remember { mutableStateOf<Area?>(null) }
+    var areaToDelete by remember { mutableStateOf<Area?>(null) }
+
+    val groups = remember(items, zoneLabels) { groupAreaListItems(items, zoneLabels) }
+
+    areaToDelete?.let { area ->
+        AlertDialog(
+            onDismissRequest = { areaToDelete = null },
+            title = { Text("Eliminar \"${area.name}\"") },
+            text = { Text("Esta acción no se puede deshacer.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.delete(area)
+                    areaToDelete = null
+                }) { Text("Eliminar") }
+            },
+            dismissButton = { TextButton(onClick = { areaToDelete = null }) { Text("Cancelar") } }
+        )
+    }
+
+    areaToEdit?.let { area ->
+        AreaEditDialog(
+            area = area,
+            zoneLabels = zoneLabels,
+            onDismiss = { areaToEdit = null },
+            onSave = { name, description, kind, zoneLabelId, strokeColor, fillColor ->
+                viewModel.saveDetails(area, name, description, kind, zoneLabelId, strokeColor, fillColor)
+                areaToEdit = null
+            }
+        )
+    }
+
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Áreas") }) }
+    ) { innerPadding ->
+        if (items.isEmpty()) {
+            Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp)) {
+                Text("Todavía no creaste ningún área. Usa el botón de dibujar en el mapa para empezar.")
+            }
+            return@Scaffold
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp)) {
+            groups.forEach { group ->
+                item(key = "header-${group.zoneLabelId}") {
+                    // El color de la Zona distingue dos colecciones homónimas (mismo nombre,
+                    // distinto id) también acá, no solo al agrupar.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                    ) {
+                        group.color?.let { ColorDot(it, 14) }
+                        Text(group.title, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                items(group.items, key = { it.area.id }) { item ->
+                    val area = item.area
+                    Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ColorDot(area.strokeColor, 16)
+                                Text(
+                                    area.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(start = 8.dp).weight(1f)
+                                )
+                            }
+                            Text(
+                                if (area.kind == AreaKind.PADDOCK) "Potrero" else "Zona de exclusión",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(hectaresText(item), style = MaterialTheme.typography.bodyMedium)
+                            if (area.description.isNotBlank()) {
+                                Text(area.description, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                IconButton(onClick = { viewModel.toggleVisible(area) }) {
+                                    Icon(
+                                        if (area.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                        contentDescription = if (area.visible) "Ocultar del mapa" else "Mostrar en el mapa"
+                                    )
+                                }
+                                IconButton(onClick = { areaToEdit = area }) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "Editar")
+                                }
+                                IconButton(onClick = { areaToDelete = area }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Eliminar")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AreaEditDialog(
+    area: Area,
+    zoneLabels: List<Label>,
+    onDismiss: () -> Unit,
+    onSave: (name: String, description: String, kind: AreaKind, zoneLabelId: Long?, strokeColor: Int, fillColor: Int) -> Unit
+) {
+    var name by remember(area.id) { mutableStateOf(area.name) }
+    var description by remember(area.id) { mutableStateOf(area.description) }
+    var kind by remember(area.id) { mutableStateOf(area.kind) }
+    var zoneLabelId by remember(area.id) { mutableStateOf(area.zoneLabelId) }
+    // El borde y el relleno se mantienen independientes: tocar solo uno no debe pisar el otro
+    // (son colores distintos por defecto, ver AreaStyleDefaults).
+    var strokeColor by remember(area.id) { mutableStateOf(area.strokeColor) }
+    var fillColor by remember(area.id) { mutableStateOf(area.fillColor) }
+    var zoneMenuOpen by remember { mutableStateOf(false) }
+    val selectedZone = zoneLabels.firstOrNull { it.id == zoneLabelId }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar área") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descripción") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 12.dp)
+                ) {
+                    FilterChip(
+                        selected = kind == AreaKind.PADDOCK,
+                        onClick = { kind = AreaKind.PADDOCK },
+                        label = { Text("Potrero") }
+                    )
+                    FilterChip(
+                        selected = kind == AreaKind.EXCLUSION,
+                        onClick = { kind = AreaKind.EXCLUSION },
+                        label = { Text("Exclusión") }
+                    )
+                }
+                Text("Colección", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                Box {
+                    // El color de cada etiqueta de Zona distingue dos colecciones con el mismo
+                    // nombre también acá, igual que en el encabezado de la lista.
+                    OutlinedButton(onClick = { zoneMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        selectedZone?.let { ColorDot(it.color, 14) }
+                        Text(
+                            selectedZone?.name ?: "Sin colección",
+                            modifier = Modifier.padding(start = if (selectedZone != null) 8.dp else 0.dp)
+                        )
+                    }
+                    DropdownMenu(expanded = zoneMenuOpen, onDismissRequest = { zoneMenuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Sin colección") }, onClick = { zoneLabelId = null; zoneMenuOpen = false })
+                        zoneLabels.forEach { label ->
+                            DropdownMenuItem(
+                                text = { Text(label.name) },
+                                leadingIcon = { ColorDot(label.color, 14) },
+                                onClick = { zoneLabelId = label.id; zoneMenuOpen = false }
+                            )
+                        }
+                    }
+                }
+                Text("Color del borde", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
+                LABEL_PALETTE.chunked(6).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                        row.forEach { c -> ColorDot(c, 32, selected = c == strokeColor, onClick = { strokeColor = c }) }
+                    }
+                }
+                Text("Color de relleno", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+                LABEL_PALETTE.chunked(6).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                        row.forEach { c -> ColorDot(c, 32, selected = c == fillColor, onClick = { fillColor = c }) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = { onSave(name.trim(), description.trim(), kind, zoneLabelId, strokeColor, fillColor) }
+            ) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
