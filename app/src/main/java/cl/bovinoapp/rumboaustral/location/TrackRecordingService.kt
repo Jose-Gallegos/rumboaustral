@@ -20,6 +20,7 @@ import cl.bovinoapp.rumboaustral.data.AppDatabase
 import cl.bovinoapp.rumboaustral.data.TrackPoint
 import cl.bovinoapp.rumboaustral.data.TracksRepository
 import cl.bovinoapp.rumboaustral.geo.distanceMeters
+import cl.bovinoapp.rumboaustral.geo.isTrackGap
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -47,6 +48,7 @@ class TrackRecordingService : Service() {
     private var trackId: Long = 0
     private var sequence = 0
     private var lastFix: Pair<Double, Double>? = null
+    private var lastFixTimestamp: Long? = null
     private var distanceMeters = 0.0
     // Cada escritura encadena a la anterior: finishTrack() espera esta cadena, asi no corre
     // en paralelo con un appendPoints() todavia pendiente del ultimo fix (perderia ese punto,
@@ -106,6 +108,7 @@ class TrackRecordingService : Service() {
         sequence = 0
         distanceMeters = 0.0
         lastFix = null
+        lastFixTimestamp = null
         trackId = 0
         // isStopping no hace falta resetearlo aca: onStartCommand ya rechaza un ACTION_START
         // mientras isStopping sea true, asi que si llegamos aca siempre esta en false.
@@ -153,7 +156,10 @@ class TrackRecordingService : Service() {
         val newCallback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val location = result.lastLocation ?: return
-                onNewFix(name, location.latitude, location.longitude, System.currentTimeMillis())
+                // location.time es la hora del fix de GPS en si (de Location.getTime()), no la de su entrega:
+                // una entrega demorada (p.ej. el hilo principal ocupado un momento) no debe parecer un corte,
+                // ni esconder uno real si la entrega llega rapido despues de un hueco de verdad.
+                onNewFix(name, location.latitude, location.longitude, location.time)
             }
         }
         callback = newCallback
@@ -169,11 +175,18 @@ class TrackRecordingService : Service() {
             trackId = trackId, latitude = latitude, longitude = longitude,
             timestampMillis = timestamp, sequence = sequence++
         )
-        lastFix?.let { (lat, lon) -> distanceMeters += distanceMeters(lat, lon, latitude, longitude) }
+        // Un hueco de GPS grande (pantalla apagada y el sistema cortó los fixes, etc.) no es un tramo recorrido:
+        // no se suma a la distancia ni se dibuja como una línea recta entre ambos puntos.
+        val previousTimestamp = lastFixTimestamp
+        if (lastFix != null && (previousTimestamp == null || !isTrackGap(previousTimestamp, timestamp))) {
+            val (lat, lon) = lastFix!!
+            distanceMeters += distanceMeters(lat, lon, latitude, longitude)
+        }
         lastFix = latitude to longitude
+        lastFixTimestamp = timestamp
         enqueueWrite { repository.appendPoints(listOf(point)) }
         // Solo si ya hay snapshot (el recorrido ya existe): evita trazos huérfanos al iniciar/detener.
-        if (TrackRecordingState.snapshot.value != null) TrackRecordingState.appendToPath(latitude, longitude)
+        if (TrackRecordingState.snapshot.value != null) TrackRecordingState.appendToPath(latitude, longitude, timestamp)
         TrackRecordingState.snapshot.value?.let {
             TrackRecordingState.update(it.copy(distanceMeters = distanceMeters))
         }

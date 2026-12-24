@@ -7,6 +7,22 @@ import kotlin.math.sqrt
 
 private const val EARTH_RADIUS_METERS = 6_371_000.0
 
+/**
+ * Umbral de tiempo entre dos fixes de GPS consecutivos de un recorrido a partir del cual se asume un corte real
+ * (pantalla apagada y el sistema dejó de entregar ubicación, GPS perdido, etc.), bastante por encima del intervalo
+ * normal de grabación (2s): la distancia entre ambos fixes no refleja lo recorrido y no debe sumarse al total ni
+ * dibujarse como una línea recta.
+ */
+const val TRACK_GAP_THRESHOLD_MILLIS = 30_000L
+
+/**
+ * True si el tiempo entre dos fixes consecutivos de un recorrido (de [fromMillis] a [toMillis]) supera
+ * [TRACK_GAP_THRESHOLD_MILLIS]: ese paso es un corte, no un tramo recorrido, y quien dibuje o sume el
+ * recorrido debe tratarlo aparte. Punto único donde se decide esto, para que las distintas partes de la app
+ * (grabación en vivo, cierre de un recorrido, dibujo en el mapa) no diverjan.
+ */
+fun isTrackGap(fromMillis: Long, toMillis: Long): Boolean = toMillis - fromMillis > TRACK_GAP_THRESHOLD_MILLIS
+
 /** Distancia en linea recta (formula de Haversine), en metros. */
 fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val phi1 = Math.toRadians(lat1)

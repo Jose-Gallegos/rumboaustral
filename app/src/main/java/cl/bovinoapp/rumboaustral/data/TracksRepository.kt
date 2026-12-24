@@ -1,6 +1,7 @@
 package cl.bovinoapp.rumboaustral.data
 
 import cl.bovinoapp.rumboaustral.geo.distanceMeters
+import cl.bovinoapp.rumboaustral.geo.isTrackGap
 import kotlinx.coroutines.flow.Flow
 
 /** Qué hacer con un recorrido cuya grabación se cortó. A futuro: CONTINUAR (retomar la grabación sobre el mismo). */
@@ -70,6 +71,8 @@ class TracksRepository(private val dao: TrackDao) {
         for (i in 1 until points.size) {
             val a = points[i - 1]
             val b = points[i]
+            // Un hueco de GPS grande no es un tramo recorrido: no cuenta.
+            if (isTrackGap(a.timestampMillis, b.timestampMillis)) continue
             distance += distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
         }
         val durationHours = (endedAt - track.startedAt).coerceAtLeast(1L) / 3_600_000.0

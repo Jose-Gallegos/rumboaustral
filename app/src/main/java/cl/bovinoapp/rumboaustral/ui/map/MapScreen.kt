@@ -59,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import cl.bovinoapp.rumboaustral.geo.destinationPoint
 import cl.bovinoapp.rumboaustral.geo.distanceMeters
+import cl.bovinoapp.rumboaustral.geo.isTrackGap
 import cl.bovinoapp.rumboaustral.geo.formatDistance
 import cl.bovinoapp.rumboaustral.geo.formatBearingWithCardinal
 import cl.bovinoapp.rumboaustral.geo.initialBearingDegrees
@@ -188,24 +189,54 @@ private data class TrackPointStats(
     val trackName: String,
     val distanceSoFar: Double,
     val elapsedMs: Long,
-    val speedKmh: Double,
+    /** null si la ventana de puntos alrededor de la cruz no tiene ningún tramo real (todo cortes de GPS): no
+     * hay datos suficientes para una velocidad local, y usar el promedio del recorrido sería engañoso. */
+    val speedKmh: Double?,
     val remainingDistance: Double,
     val remainingMs: Long
 )
 
-/** distanceSoFar[i] = metros recorridos entre el primer punto y el punto i. */
-private fun cumulativeDistances(points: List<TrackPoint>): DoubleArray {
-    val result = DoubleArray(points.size)
+/**
+ * distance[i] = metros recorridos entre el primer punto y el punto i, y movingTimeMs[i] = tiempo transcurrido
+ * hasta el punto i sin contar los huecos de GPS. Ambos excluyen el mismo tramo al cruzar un hueco: así la
+ * velocidad de una ventana (distancia / tiempo, ver computeTrackPointStats) no sale artificialmente baja por
+ * comparar una distancia ya descontada con un tiempo que todavía incluye el corte.
+ */
+private fun cumulativeTrackMetrics(points: List<TrackPoint>): Pair<DoubleArray, LongArray> {
+    val distance = DoubleArray(points.size)
+    val movingTimeMs = LongArray(points.size)
     for (i in 1 until points.size) {
         val a = points[i - 1]
         val b = points[i]
-        result[i] = result[i - 1] + distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+        if (isTrackGap(a.timestampMillis, b.timestampMillis)) {
+            distance[i] = distance[i - 1]
+            movingTimeMs[i] = movingTimeMs[i - 1]
+        } else {
+            distance[i] = distance[i - 1] + distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+            movingTimeMs[i] = movingTimeMs[i - 1] + (b.timestampMillis - a.timestampMillis)
+        }
     }
-    return result
+    return distance to movingTimeMs
 }
 
-/** Puntos y distancia acumulada de un recorrido guardado, cacheados juntos por ID. */
-private class TrackCache(val points: List<TrackPoint>, val cumulative: DoubleArray)
+/** Puntos y métricas acumuladas de un recorrido guardado, cacheados juntos por ID. */
+private class TrackCache(val points: List<TrackPoint>, val cumulative: DoubleArray, val movingTimeMs: LongArray)
+
+/** Parte [points] en tramos sin huecos de GPS internos (ver TRACK_GAP_THRESHOLD_MILLIS): cada tramo se dibuja
+ * como una línea propia, sin unirse al anterior, para no cruzar el hueco con una línea recta engañosa. */
+private fun splitOnGap(points: List<TrackPoint>): List<List<TrackPoint>> {
+    if (points.isEmpty()) return emptyList()
+    val runs = ArrayList<List<TrackPoint>>()
+    var start = 0
+    for (i in 1 until points.size) {
+        if (isTrackGap(points[i - 1].timestampMillis, points[i].timestampMillis)) {
+            runs += points.subList(start, i)
+            start = i
+        }
+    }
+    runs += points.subList(start, points.size)
+    return runs
+}
 
 /** ID de la capa con un marcador invisible por cada punto de los recorridos guardados visibles: existe solo
  * para poder consultarla por posición en pantalla, igual que [POINTS_LAYER_ID] con los waypoints sueltos. */
@@ -260,6 +291,7 @@ private fun computeTrackPointStats(
     track: Track,
     points: List<TrackPoint>,
     cumulative: DoubleArray,
+    movingTimeMs: LongArray,
     index: Int
 ): TrackPointStats {
     // Misma referencia que totalDurationMs (track.startedAt), no el primer fix de GPS: si este tardó en
@@ -269,11 +301,19 @@ private fun computeTrackPointStats(
     val windowStart = maxOf(0, index - 2)
     val windowEnd = minOf(points.lastIndex, index + 2)
     val windowDistance = cumulative[windowEnd] - cumulative[windowStart]
-    val windowTimeMs = points[windowEnd].timestampMillis - points[windowStart].timestampMillis
-    val speedKmh = if (windowTimeMs > 0) (windowDistance / 1000.0) / (windowTimeMs / 3_600_000.0) else track.avgSpeedKmh
+    // Tiempo en movimiento de la ventana (sin contar huecos de GPS), no el reloj: si la ventana cruza un
+    // corte, su distancia ya lo descuenta (cumulative), y el tiempo debe descontarlo igual o la velocidad
+    // sale artificialmente baja (mismo metros, bastante más tiempo del real).
+    val windowTimeMs = movingTimeMs[windowEnd] - movingTimeMs[windowStart]
+    // windowTimeMs <= 0 cuando la ventana no tiene ningún tramo real (un solo punto, o todo cortes de GPS):
+    // no hay datos para una velocidad local, y el promedio del recorrido sería un valor engañoso ahí.
+    val speedKmh = if (windowTimeMs > 0) (windowDistance / 1000.0) / (windowTimeMs / 3_600_000.0) else null
     val totalDurationMs = (track.endedAt ?: points.last().timestampMillis) - track.startedAt
     val remainingMs = (totalDurationMs - elapsedMs).coerceAtLeast(0)
-    val remainingDistance = (track.distanceMeters - distanceSoFar).coerceAtLeast(0.0)
+    // Contra el total recalculado (cumulative.last()), no contra track.distanceMeters: un recorrido grabado
+    // antes de este descuento de huecos puede tener guardado en la base un total mayor (con el salto fantasma
+    // incluido), y comparar contra ese valor dejaría "falta X" en el último punto del recorrido.
+    val remainingDistance = (cumulative.last() - distanceSoFar).coerceAtLeast(0.0)
     return TrackPointStats(track.name, distanceSoFar, elapsedMs, speedKmh, remainingDistance, remainingMs)
 }
 
@@ -379,6 +419,7 @@ fun MapScreen(
             var segmentLength = 0
             var last: GeoPoint? = null
             var count = 0
+            var lastTimestamp: Long? = null
         }
     }
     LaunchedEffect(pathVersion, trackManagerRef.value) {
@@ -391,38 +432,68 @@ fun MapScreen(
             trackDrawn.segmentLength = 0
             trackDrawn.last = null
             trackDrawn.count = 0
+            trackDrawn.lastTimestamp = null
         }
         if (size < 2 || size == trackDrawn.count) return@LaunchedEffect
-        val pending = TrackRecordingState.pathFrom(trackDrawn.count)
-            .map { (lat, lon) -> GeoPoint.fromLngLat(lon, lat) }
+        val pendingFixes = TrackRecordingState.pathFrom(trackDrawn.count)
         trackDrawn.count = size
-        var index = 0
-        while (index < pending.size) {
-            val line = trackDrawn.line
-            val taken: List<GeoPoint>
-            if (line == null || trackDrawn.segmentLength >= TRACK_SEGMENT_MAX_POINTS) {
-                // El punto de enlace con el segmento anterior cuenta dentro del cupo.
-                val link = trackDrawn.last
-                val room = TRACK_SEGMENT_MAX_POINTS - if (link != null) 1 else 0
-                taken = pending.subList(index, minOf(index + room, pending.size))
-                val points = listOfNotNull(link) + taken
-                trackDrawn.line = manager.create(
-                    PolylineAnnotationOptions()
-                        .withPoints(points)
-                        .withLineColor("#FF1744")
-                        .withLineWidth(4.0)
-                )
-                trackDrawn.segmentLength = points.size
-            } else {
-                taken = pending.subList(
-                    index, minOf(index + TRACK_SEGMENT_MAX_POINTS - trackDrawn.segmentLength, pending.size)
-                )
-                line.points = line.points + taken
-                manager.update(line)
-                trackDrawn.segmentLength += taken.size
+        // Un hueco de GPS grande entre dos fixes (ver TRACK_GAP_THRESHOLD_MILLIS) no se dibuja como una línea
+        // recta: se parte el trazo en "tramos" sin huecos internos, y cada tramo nuevo arranca sin unirse al
+        // ultimo punto dibujado antes del hueco.
+        var runStart = 0
+        while (runStart < pendingFixes.size) {
+            var runEnd = runStart
+            while (
+                runEnd + 1 < pendingFixes.size &&
+                !isTrackGap(pendingFixes[runEnd].timestampMillis, pendingFixes[runEnd + 1].timestampMillis)
+            ) runEnd++
+            val gapBeforeRun = trackDrawn.lastTimestamp
+                ?.let { isTrackGap(it, pendingFixes[runStart].timestampMillis) } == true
+            if (runStart > 0 || gapBeforeRun) {
+                trackDrawn.line = null
+                trackDrawn.segmentLength = 0
+                trackDrawn.last = null
             }
-            trackDrawn.last = taken.last()
-            index += taken.size
+            val pending = pendingFixes.subList(runStart, runEnd + 1)
+                .map { GeoPoint.fromLngLat(it.longitude, it.latitude) }
+            var index = 0
+            while (index < pending.size) {
+                val line = trackDrawn.line
+                val taken: List<GeoPoint>
+                if (line == null || trackDrawn.segmentLength >= TRACK_SEGMENT_MAX_POINTS) {
+                    // El punto de enlace con el segmento anterior cuenta dentro del cupo.
+                    val link = trackDrawn.last
+                    val room = TRACK_SEGMENT_MAX_POINTS - if (link != null) 1 else 0
+                    taken = pending.subList(index, minOf(index + room, pending.size))
+                    val points = listOfNotNull(link) + taken
+                    if (points.size >= 2) {
+                        trackDrawn.line = manager.create(
+                            PolylineAnnotationOptions()
+                                .withPoints(points)
+                                .withLineColor("#FF1744")
+                                .withLineWidth(4.0)
+                        )
+                        trackDrawn.segmentLength = points.size
+                    } else {
+                        // Un solo punto (recien tras un hueco, sin enlace previo) no alcanza para una línea
+                        // válida (Mapbox exige 2+ puntos en un LineString): se guarda como enlace para el
+                        // próximo fix, sin crear nada todavía.
+                        trackDrawn.line = null
+                        trackDrawn.segmentLength = 0
+                    }
+                } else {
+                    taken = pending.subList(
+                        index, minOf(index + TRACK_SEGMENT_MAX_POINTS - trackDrawn.segmentLength, pending.size)
+                    )
+                    line.points = line.points + taken
+                    manager.update(line)
+                    trackDrawn.segmentLength += taken.size
+                }
+                trackDrawn.last = taken.last()
+                index += taken.size
+            }
+            trackDrawn.lastTimestamp = pendingFixes[runEnd].timestampMillis
+            runStart = runEnd + 1
         }
     }
 
@@ -435,7 +506,8 @@ fun MapScreen(
     suspend fun cacheOfTrack(id: Long): TrackCache? = savedTrackCaches[id] ?: run {
         val points = container.tracksRepository.getTrackPoints(id)
         if (points.isEmpty()) return@run null
-        TrackCache(points, cumulativeDistances(points)).also { savedTrackCaches[id] = it }
+        val (cumulative, movingTimeMs) = cumulativeTrackMetrics(points)
+        TrackCache(points, cumulative, movingTimeMs).also { savedTrackCaches[id] = it }
     }
     suspend fun pointsOfTrack(id: Long): List<GeoPoint> =
         (cacheOfTrack(id)?.points ?: emptyList()).map { GeoPoint.fromLngLat(it.longitude, it.latitude) }
@@ -455,23 +527,25 @@ fun MapScreen(
         val hitTargets = ArrayList<PointAnnotationOptions>()
         for (id in visibleTrackIds.sorted()) {
             val cache = cacheOfTrack(id)
-            val points = (cache?.points ?: emptyList()).map { GeoPoint.fromLngLat(it.longitude, it.latitude) }
             val color = SAVED_TRACK_COLORS[(id % SAVED_TRACK_COLORS.size).toInt()]
-            when {
-                points.size >= 2 -> lines += PolylineAnnotationOptions()
-                    .withPoints(points)
-                    .withLineColor(color)
-                    .withLineWidth(4.0)
-                points.size == 1 -> dots += CircleAnnotationOptions()
-                    .withPoint(points[0])
-                    .withCircleRadius(7.0)
-                    .withCircleColor(color)
-                    .withCircleStrokeColor("#FFFFFF")
-                    .withCircleStrokeWidth(2.0)
+            for (run in splitOnGap(cache?.points ?: emptyList())) {
+                val runPoints = run.map { GeoPoint.fromLngLat(it.longitude, it.latitude) }
+                when {
+                    runPoints.size >= 2 -> lines += PolylineAnnotationOptions()
+                        .withPoints(runPoints)
+                        .withLineColor(color)
+                        .withLineWidth(4.0)
+                    runPoints.size == 1 -> dots += CircleAnnotationOptions()
+                        .withPoint(runPoints[0])
+                        .withCircleRadius(7.0)
+                        .withCircleColor(color)
+                        .withCircleStrokeColor("#FFFFFF")
+                        .withCircleStrokeWidth(2.0)
+                }
             }
-            points.forEachIndexed { index, geoPoint ->
+            (cache?.points ?: emptyList()).forEachIndexed { index, point ->
                 hitTargets += PointAnnotationOptions()
-                    .withPoint(geoPoint)
+                    .withPoint(GeoPoint.fromLngLat(point.longitude, point.latitude))
                     .withIconImage(invisibleTrackPointBitmap)
                     .withData(JsonPrimitive(encodeTrackPointId(id, index)))
             }
@@ -770,7 +844,7 @@ fun MapScreen(
             val track = tracks.firstOrNull { it.id == hit.trackId }
             val cache = savedTrackCaches[hit.trackId]
             if (track != null && cache != null && hit.index in cache.points.indices) {
-                computeTrackPointStats(track, cache.points, cache.cumulative, hit.index)
+                computeTrackPointStats(track, cache.points, cache.cumulative, cache.movingTimeMs, hit.index)
             } else null
         }
     }
@@ -1232,7 +1306,8 @@ fun MapScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "${formatDistance(stats.distanceSoFar)} · ${formatDuration(stats.elapsedMs)} · %.1f km/h".format(stats.speedKmh),
+                                "${formatDistance(stats.distanceSoFar)} · ${formatDuration(stats.elapsedMs)} · " +
+                                    (stats.speedKmh?.let { "%.1f km/h".format(it) } ?: "-- km/h"),
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
