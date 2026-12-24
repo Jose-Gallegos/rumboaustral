@@ -52,5 +52,13 @@ data class Area(
     val fillOpacity: Double = AreaStyleDefaults.DEFAULT_FILL_OPACITY,
     val visible: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * Cuándo cambió por última vez la geometría (ver `AreaDao.insertWithVertices`/
+     * `replaceVertices`), a diferencia de [updatedAt] que también cambia al editar solo
+     * nombre/descripción/estilo. Permite invalidar cachés de geometría (p. ej. la del mapa en
+     * [cl.bovinoapp.rumboaustral.ui.map.AreaPolygonsEffect]) sin redibujar por un cambio que no
+     * afecta la forma del polígono.
+     */
+    val geometryUpdatedAt: Long = createdAt
 )

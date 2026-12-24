@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [Point::class, Label::class, Track::class, TrackPoint::class, Area::class, AreaVertex::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,7 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "rumbo-austral.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(object : Callback() {
                         // Solo instalaciones nuevas; en las existentes siembra la migración.
                         override fun onCreate(db: SupportSQLiteDatabase) = seedDefaultLabels(db)
@@ -130,6 +130,19 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE UNIQUE INDEX IF NOT EXISTS index_area_vertices_areaId_sequence " +
                         "ON area_vertices (areaId, sequence)"
                 )
+            }
+        }
+
+        /**
+         * Separa `areas.geometryUpdatedAt` de `updatedAt`: antes, editar solo nombre/descripción
+         * también movía `updatedAt`, que capas como la del mapa usaban para decidir si había que
+         * volver a pedir la geometría y redibujar — ver `AreaPolygonsEffect`. Sin backfill: no
+         * hay instalaciones reales todavía (único usuario, en pleno desarrollo del punto 9 del
+         * diseño), así que el valor por defecto alcanza.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE areas ADD COLUMN geometryUpdatedAt INTEGER NOT NULL DEFAULT 0")
             }
         }
 

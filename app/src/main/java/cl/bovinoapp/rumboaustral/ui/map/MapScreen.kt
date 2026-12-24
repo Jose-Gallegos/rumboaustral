@@ -47,6 +47,8 @@ import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotation
 import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotationManager
 import com.mapbox.maps.plugin.annotation.generated.PolylineAnnotationOptions
 import com.mapbox.maps.plugin.annotation.generated.createPolylineAnnotationManager
+import com.mapbox.maps.plugin.annotation.generated.PolygonAnnotationManager
+import com.mapbox.maps.plugin.annotation.generated.createPolygonAnnotationManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -496,6 +498,11 @@ fun MapScreen(
             runStart = runEnd + 1
         }
     }
+
+    // Áreas (potreros/exclusiones): visualización de solo-lectura, sin selección ni edición todavía
+    // (ver docs/areas-georreferenciadas-diseno.md §9.4). Se dibuja en PolygonLayer.kt.
+    val areaPolygonManagerRef = remember { mutableStateOf<PolygonAnnotationManager?>(null) }
+    AreaPolygonsEffect(areaPolygonManagerRef, container.areasRepository)
 
     // Recorridos guardados que el usuario eligio ver: una linea por recorrido, con un color propio. Los puntos de un
     // recorrido terminado no cambian, asi que se cachean por ID (con su hora, para el informativo de la cruz).
@@ -955,6 +962,8 @@ fun MapScreen(
                     // Mapbox elige las unidades según la región del teléfono (aquí salía en ft y millas): siempre métrica.
                     scalebar.updateSettings { isMetricUnits = true }
                     // La linea se crea antes que los marcadores para que quede debajo de ellos.
+                    // Las áreas se crean primero de todas para quedar debajo de recorridos y marcadores.
+                    areaPolygonManagerRef.value = annotations.createPolygonAnnotationManager()
                     // Primero los recorridos guardados, luego el que se graba en vivo: queda encima.
                     savedTracksManagerRef.value = annotations.createPolylineAnnotationManager()
                     savedDotsManagerRef.value = annotations.createCircleAnnotationManager()

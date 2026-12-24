@@ -13,7 +13,18 @@ class AreasRepository(private val dao: AreaDao) {
     suspend fun create(area: Area, ring: List<Pair<Double, Double>>): Long = dao.insertWithVertices(area, ring)
 
     /** Actualiza nombre/descripción/estilo/colección, sin tocar la geometría. */
-    suspend fun updateDetails(area: Area) = dao.updateArea(area.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun updateDetails(area: Area) = dao.updateDetails(
+        id = area.id,
+        name = area.name,
+        description = area.description,
+        kind = area.kind,
+        zoneLabelId = area.zoneLabelId,
+        strokeColor = area.strokeColor,
+        fillColor = area.fillColor,
+        fillOpacity = area.fillOpacity,
+        visible = area.visible,
+        updatedAt = System.currentTimeMillis()
+    )
 
     /** Reemplaza la geometría de un área ya existente. @throws IllegalArgumentException si el polígono no es válido. */
     suspend fun updateGeometry(areaId: Long, ring: List<Pair<Double, Double>>) = dao.replaceVertices(areaId, ring)
